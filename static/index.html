@@ -387,6 +387,12 @@ async function estimateMeal(){
 async function saveNewMeal(){
   const b = {name:$('nmName').value, carbs:$('nmCarbs').value, fat:$('nmFat').value, protein:$('nmProt').value, portion_label:$('nmLabel').value||'porce'};
   if(!b.name || !b.carbs) return toast('Zadejte název a sacharidy');
+  const norm = s => (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+  const nb = norm(b.name);
+  const same = meals.find(m=>norm(m.name)===nb) || meals.find(m=>{ const a=norm(m.name); return a.length>3 && nb.length>3 && (a.includes(nb)||nb.includes(a)); });
+  if(same && confirm(`Jídlo „${same.name}“ už máte uložené (${(same.params&&same.params.n_events)||0}× naučeno).\n\nOK = použít ho (naváže na to, co se už naučilo)\nZrušit = uložit jako nové jídlo`)){
+    $('newMeal').style.display='none'; pickMeal(same.id); return;
+  }
   const m = await api('/meals',{method:'POST',body:JSON.stringify(b)}); $('newMeal').style.display='none';
   ['nmName','nmCarbs','nmFat','nmProt','nmLabel'].forEach(i=>$(i).value=''); await loadMeals(); pickMeal(m.id);
 }
