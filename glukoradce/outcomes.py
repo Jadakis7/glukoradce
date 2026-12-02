@@ -103,8 +103,10 @@ def evaluate_event(db, settings, event, now_ts=None):
         verdicts.append("hypo do 3 h – první dávka byla nejspíš moc")
     elif early_high:
         verdicts.append("vysoký vrchol brzy po jídle – první dávka málo (nebo pozdě)")
+    late_given = (event.get("given_late") or 0.0) > 0
     if hypo_late:
-        verdicts.append("hypo po 3 h – druhá dávka byla nejspíš moc")
+        verdicts.append("hypo po 3 h – druhá dávka byla nejspíš moc" if late_given else
+                        "hypo po 3 h bez druhé dávky – první dávka byla celkově moc")
     elif late_high:
         verdicts.append("pozdní vzestup – druhá dávka málo nebo pozdě")
     if not verdicts:
@@ -155,9 +157,13 @@ def evaluate_event(db, settings, event, now_ts=None):
         ideal = eff_now + DAMP * (m["bg_2h"] - target) / isf
         if hypo_early:
             ideal = eff_now - 0.7 * (target - m["min_early"]) / isf
+        # hypo po 3 h bez druhé dávky = pořád působí první dávka -> ta byla celkově moc, nesmí se zvyšovat
+        low_from_now = hypo_early or (hypo_late and not late_given)
+        if hypo_late and not late_given and not hypo_early:
+            ideal = min(ideal, eff_now - 0.7 * (target - m["min_late"]) / isf)
         ideal_meal_part = max(0.0, ideal - correction)
         obs = ideal_meal_part / carb_units
-        delta = _delta(obs, params["now_mult"], early_high, hypo_early)
+        delta = _delta(obs, params["now_mult"], early_high and not low_from_now, low_from_now)
         new_now = round(_clamp(params["now_mult"] + delta, lo, hi), 3)
         notes.append(f"první dávka {eff_now:.1f} j. → odhad ideálu {ideal:.1f} j., násobitel "
                      f"{params['now_mult']:.2f} → {new_now:.2f}")
