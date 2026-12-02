@@ -125,7 +125,7 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
       <button class="sec" onclick="showNewMeal()">+ Nové jídlo</button>
       <div class="card" id="newMeal" style="display:none;margin-top:10px">
         <label>Název</label><input id="nmName" placeholder="např. Pizza salámová" onkeydown="if(event.key==='Enter'){event.preventDefault();estimateMeal();}">
-        <div class="row" style="margin-top:8px"><button class="sec small" type="button" onclick="estimateMeal()">✨ Odhadnout hodnoty</button><span class="muted grow" id="nmEstInfo"></span></div>
+        <div class="row" style="margin-top:8px"><button class="sec small" type="button" onclick="estimateMeal()">✨ Odhadnout hodnoty</button><button class="sec small" type="button" onclick="document.getElementById('nmPhoto').click()">📷 Z fotky</button><input id="nmPhoto" type="file" accept="image/*" style="display:none" onchange="estimatePhoto(this)"><span class="muted grow" id="nmEstInfo"></span></div>
         <div class="grid3">
           <div><label>Sacharidy (g)</label><input id="nmCarbs" type="number" inputmode="decimal"></div>
           <div><label>Tuky (g)</label><input id="nmFat" type="number" inputmode="decimal"></div>
@@ -357,6 +357,23 @@ function renderMeals(){
   if(!el.innerHTML) el.innerHTML = '<div class="muted" style="padding:8px">Žádné jídlo. Přidejte první.</div>';
 }
 function showNewMeal(){ $('newMeal').style.display=''; $('nmEstInfo').textContent=''; $('nmName').focus(); }
+async function estimatePhoto(inp){
+  const file = inp.files && inp.files[0]; inp.value=''; if(!file) return;
+  $('nmEstInfo').textContent = 'Zmenšuji fotku…';
+  try{
+    const img = await new Promise((res,rej)=>{ const i=new Image(); i.onload=()=>res(i); i.onerror=()=>rej(new Error('fotku nejde načíst')); i.src=URL.createObjectURL(file); });
+    const k = Math.min(1, 1280/Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas'); c.width=Math.round(img.naturalWidth*k); c.height=Math.round(img.naturalHeight*k);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height); URL.revokeObjectURL(img.src);
+    const dataUrl = c.toDataURL('image/jpeg',0.85);
+    $('nmEstInfo').textContent = 'Claude se dívá na fotku… (5–20 s)';
+    const r = await api('/estimate_photo',{method:'POST',body:JSON.stringify({image:dataUrl, hint:$('nmName').value.trim()})});
+    if(r.error){ $('nmEstInfo').textContent = r.error; return; }
+    if(!$('nmName').value.trim()) $('nmName').value = r.name||'';
+    $('nmCarbs').value=r.carbs; $('nmFat').value=r.fat; $('nmProt').value=r.protein; $('nmLabel').value=r.portion_label||'';
+    $('nmEstInfo').textContent = '📷 ' + (r.note||'') + ' Hodnoty můžete upravit.';
+  }catch(e){ $('nmEstInfo').textContent = 'Chyba: '+e.message; }
+}
 async function estimateMeal(){
   const name = $('nmName').value.trim(); if(!name) return toast('Nejdřív napište název jídla');
   $('nmEstInfo').textContent = 'Odhaduji…';
