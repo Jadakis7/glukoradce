@@ -378,6 +378,24 @@ def api_iob_checks():
                     "settings": {k: _settings()[k] for k in ("dia_h", "peak_min")}})
 
 
+@app.post("/api/estimate_photo")
+def api_estimate_photo():
+    """Fotka jídla (data URL z mobilu) -> Claude odhadne název a živiny."""
+    d = request.get_json(force=True) or {}
+    img = d.get("image") or ""
+    media_type, b64 = "image/jpeg", img
+    if img.startswith("data:") and "," in img:
+        head, b64 = img.split(",", 1)
+        media_type = head[5:].split(";")[0] or "image/jpeg"
+    if media_type not in ("image/jpeg", "image/png", "image/webp", "image/gif"):
+        return jsonify({"error": f"Nepodporovaný formát fotky ({media_type})."})
+    if len(b64) > 7_000_000:
+        return jsonify({"error": "Fotka je moc velká."})
+    ai = _settings().get("ai") or {}
+    return jsonify(foods.estimate_photo(b64, media_type, d.get("hint", ""), ai.get("api_key") or None,
+                                        ai.get("model") or None))
+
+
 @app.post("/api/estimate")
 def api_estimate():
     """Odhad živin jídla podle názvu (Claude, když je klíč; jinak vestavěná tabulka)."""
