@@ -343,6 +343,62 @@ def estimate_claude(name, api_key, model=None, timeout=30):
     return out
 
 
+def estimate_photo(image_b64, media_type="image/jpeg", hint="", api_key=None, model=None, timeout=60):
+    """Rozpozná jídlo z fotky přes Claude (vision) a odhadne živiny. Vrací dict (případně s 'error')."""
+    if not api_key:
+        return {"error": "Rozpoznání z fotky dělá Claude – v Nastavení → „Odhad živin jídla“ vložte API klíč Anthropic."}
+    if not image_b64:
+        return {"error": "Fotka se nenahrála, zkuste to znovu."}
+    model = model or DEFAULT_MODEL
+    hint = (hint or "").strip()
+    prompt = (
+        "Jsi nutriční asistent pro diabetika 1. typu v Česku. Na fotce je jídlo, které se chystá sníst. "
+        "Poznej, co to je, odhadni velikost porce podle talíře, příboru, obalu nebo ruky a spočítej živiny "
+        "pro CELÉ jídlo na fotce. Když je na fotce etiketa s nutričními hodnotami, vycházej z ní. "
+        + (f"Uživatel k fotce dodal: „{hint}“ – ber to jako přednostní informaci. " if hint else "")
+        + "Odpověz POUZE JSON objektem bez dalšího textu, s klíči: name (krátký český název jídla), "
+        "carbs (sacharidy g, číslo), fat (tuky g, číslo), protein (bílkoviny g, číslo), "
+        "portion_label (krátký popis porce, např. 'talíř cca 400 g'), confidence ('vysoká', 'střední' nebo 'nízká'), "
+        "note (1–2 české věty: co na fotce vidíš, z čeho odhad vychází a co je nejisté). "
+        "Když na fotce žádné jídlo není, vrať {\"error\": \"popis\"}."
+    )
+    content = [{"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
+               {"type": "text", "text": prompt}]
+    body = json.dumps({"model": model, "max_tokens": 500, "messages": [{"role": "user", "content": content}]}).encode()
+    req = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages", data=body, method="POST",
+        headers={"content-type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode())
+        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        m = re.search(r"\{.*\}", text, re.S)
+        if not m:
+            return {"error": "Claude nevrátil čitelný odhad: " + text[:200]}
+        j = json.loads(m.group(0))
+    except urllib.error.HTTPError as ex:
+        detail = ex.read().decode(errors="replace")[:300]
+        log.warning("Odhad z fotky selhal: %s %s", ex.code, detail)
+        return {"error": f"Anthropic API {ex.code}: {detail}"}
+    except Exception as ex:  # noqa: BLE001
+        log.warning("Odhad z fotky selhal: %s", ex)
+        return {"error": f"Odhad z fotky selhal: {ex}"}
+    if j.get("error"):
+        return {"error": "Claude na fotce nenašel jídlo: " + str(j["error"])[:200]}
+    out = {}
+    for k in ("carbs", "fat", "protein"):
+        try:
+            out[k] = round(float(j.get(k, 0) or 0), 1)
+        except (TypeError, ValueError):
+            out[k] = 0.0
+    out["name"] = str(j.get("name") or "")[:80]
+    out["portion_label"] = str(j.get("portion_label") or "porce")[:60]
+    conf = str(j.get("confidence") or "")[:20]
+    out["note"] = (str(j.get("note") or "")[:400] + (f" (jistota: {conf})" if conf else "")).strip()
+    out["source"] = "claude-photo"
+    return out
+
+
 def estimate(name, api_key=None, model=None):
     """Hlavní vstup: Claude když je klíč, jinak tabulka. Vždy vrací dict (může být s 'error')."""
     if not (name or "").strip():
