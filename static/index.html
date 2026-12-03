@@ -126,6 +126,7 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
       <div class="card" id="newMeal" style="display:none;margin-top:10px">
         <label>Název</label><input id="nmName" placeholder="např. Pizza salámová" onkeydown="if(event.key==='Enter'){event.preventDefault();estimateMeal();}">
         <div class="row" style="margin-top:8px"><button class="sec small" type="button" onclick="estimateMeal()">✨ Odhadnout hodnoty</button><button class="sec small" type="button" onclick="document.getElementById('nmPhoto').click()">📷 Z fotky</button><input id="nmPhoto" type="file" accept="image/*" style="display:none" onchange="estimatePhoto(this)"><span class="muted grow" id="nmEstInfo"></span></div>
+        <div id="nmItems" style="display:none;margin-top:8px"></div>
         <div class="grid3">
           <div><label>Sacharidy (g)</label><input id="nmCarbs" type="number" inputmode="decimal"></div>
           <div><label>Tuky (g)</label><input id="nmFat" type="number" inputmode="decimal"></div>
@@ -358,7 +359,25 @@ function renderMeals(){
   }
   if(!el.innerHTML) el.innerHTML = '<div class="muted" style="padding:8px">Žádné jídlo. Přidejte první.</div>';
 }
-function showNewMeal(){ $('newMeal').style.display=''; $('nmEstInfo').textContent=''; $('nmName').focus(); }
+function showNewMeal(){ $('newMeal').style.display=''; $('nmEstInfo').textContent=''; renderPhotoItems(null); $('nmName').focus(); }
+let photoItems = null;
+function renderPhotoItems(items){
+  photoItems = items && items.length ? items.map(i=>({...i, g0:i.grams})) : null;
+  const el = $('nmItems'); if(!photoItems){ el.style.display='none'; el.innerHTML=''; return; }
+  el.style.display='';
+  el.innerHTML = '<div class="muted" style="margin-bottom:4px"><strong>Zkontrolujte gramáž</strong> – z fotky se špatně pozná velikost talíře. Úprava gramů přepočítá živiny.</div>' +
+    photoItems.map((it,ix)=>`<div class="row" style="margin-top:6px;align-items:center"><span class="grow">${it.name}<br><span class="muted" id="pi_m_${ix}"></span></span>
+      <input type="number" inputmode="decimal" step="5" value="${it.grams}" style="width:80px" oninput="photoItemChanged(${ix},this.value)"><span class="muted">g</span></div>`).join('');
+  photoItems.forEach((_,ix)=>photoItemChanged(ix,null));
+}
+function photoItemChanged(ix, val){
+  const it = photoItems[ix]; if(val!==null){ const v=parseFloat(String(val).replace(',','.')); it.grams = isNaN(v)?0:v; }
+  const k = it.g0 ? it.grams/it.g0 : 0;
+  $('pi_m_'+ix).textContent = `${fmt1(it.carbs*k)} g S · ${fmt1(it.fat*k)} g T · ${fmt1(it.protein*k)} g B`;
+  let c=0,f=0,p=0,g=0; for(const i of photoItems){ const q=i.g0?i.grams/i.g0:0; c+=i.carbs*q; f+=i.fat*q; p+=i.protein*q; g+=i.grams; }
+  $('nmCarbs').value=Math.round(c*10)/10; $('nmFat').value=Math.round(f*10)/10; $('nmProt').value=Math.round(p*10)/10;
+  if(val!==null) $('nmLabel').value = `porce ${Math.round(g)} g (podle fotky, upraveno)`;
+}
 async function estimatePhoto(inp){
   const file = inp.files && inp.files[0]; inp.value=''; if(!file) return;
   $('nmEstInfo').textContent = 'Zmenšuji fotku…';
@@ -373,6 +392,7 @@ async function estimatePhoto(inp){
     if(r.error){ $('nmEstInfo').textContent = r.error; return; }
     if(!$('nmName').value.trim()) $('nmName').value = r.name||'';
     $('nmCarbs').value=r.carbs; $('nmFat').value=r.fat; $('nmProt').value=r.protein; $('nmLabel').value=r.portion_label||'';
+    renderPhotoItems(r.items);
     $('nmEstInfo').textContent = '📷 ' + (r.note||'') + ' Hodnoty můžete upravit.';
   }catch(e){ $('nmEstInfo').textContent = 'Chyba: '+e.message; }
 }
@@ -382,6 +402,7 @@ async function estimateMeal(){
   try{
     const r = await api('/estimate',{method:'POST',body:JSON.stringify({name})});
     if(r.error){ $('nmEstInfo').textContent = r.error; return; }
+    renderPhotoItems(null);
     $('nmCarbs').value=r.carbs; $('nmFat').value=r.fat; $('nmProt').value=r.protein; if(!$('nmLabel').value) $('nmLabel').value=r.portion_label||'';
     $('nmEstInfo').textContent = (r.source==='claude' ? 'Odhad Claude: ' : '') + (r.note||'') + ' Hodnoty můžete upravit.';
   }catch(e){ $('nmEstInfo').textContent = 'Chyba: '+e.message; }
