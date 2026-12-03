@@ -164,9 +164,10 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
         <div id="recHistory" class="list"></div>
       </div>
       <div class="card">
-        <label>Kolik jste si teď opravdu dal (j.)</label>
-        <div class="row"><input id="givenNow" type="number" step="0.1" inputmode="decimal" class="grow"><button onclick="logMeal()">Zapsat jídlo</button></div>
-        <div class="muted" style="margin-top:8px">Aplikace jen navrhuje. Dávku vždy zadáváte vy na pumpě; sem zapisujete, co jste skutečně dal, aby se z toho mohla učit.</div>
+        <button onclick="logMeal()" style="width:100%">Jím teď – zapsat jídlo</button>
+        <div class="muted" style="margin-top:8px">Dávku dejte na pumpě. Skutečně podané jednotky (první i druhou dávku) si aplikace sama doplní z pumpy, jakmile se nahrají do Tandem Source.</div>
+        <details style="margin-top:8px"><summary class="muted">Pumpa nenahrává? Zadat dávku ručně</summary>
+        <div class="row" style="margin-top:6px"><input id="givenNow" type="number" step="0.1" inputmode="decimal" class="grow" placeholder="j."></div></details>
       </div>
     </div>
   </section>
@@ -296,8 +297,9 @@ function renderPending(list, now){
     const late = p.minutes_left <= 0;
     el.insertAdjacentHTML('beforeend', `<div class="warn ${late?'ok':''}"><strong>${p.meal}</strong>: druhá dávka <strong>${fmt1(p.units)} j.</strong>
       ${late ? 'je na řadě teď' : 'za ' + p.minutes_left + ' min'} (${hhmm(p.due_ts)}).
-      <div class="row" style="margin-top:8px"><input type="number" step="0.1" inputmode="decimal" value="${p.units}" id="late_${p.event_id}" style="width:90px">
-      <button class="small" onclick="logLate(${p.event_id})">Zapsat podáno</button><button class="sec small" onclick="skipLate(${p.event_id})">Nepodám</button></div></div>`);
+      <div class="muted" style="margin-top:4px">Dejte ji na pumpě jako normální bolus – zapíše se sama z pumpy.</div>
+      <div class="row" style="margin-top:8px"><button class="sec small" onclick="skipLate(${p.event_id})">Nepodám</button>
+      <details><summary class="muted">zapsat ručně</summary><input type="number" step="0.1" inputmode="decimal" value="${p.units}" id="late_${p.event_id}" style="width:90px"> <button class="small" onclick="logLate(${p.event_id})">Zapsat</button></details></div></div>`);
   }
 }
 async function logLate(eid){ const u = parseFloat($('late_'+eid).value||0); await api(`/meal_events/${eid}/dose`,{method:'POST',body:JSON.stringify({given_late:u})}); toast('Zapsáno'); refreshNow(); }
@@ -421,10 +423,10 @@ async function recommend(){
   $('recHistoryCard').style.display = curRec.history.length ? '' : 'none';
 }
 async function logMeal(){
-  const given = parseFloat($('givenNow').value);
-  if(isNaN(given)) return toast('Zadejte podanou dávku');
-  await api('/meal_events',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions:parseFloat($('portions').value)||1, given_now:given, recommendation:curRec})});
-  toast('Jídlo zapsáno' + (curRec.late ? ` – připomínka druhé dávky za ${curRec.late_delay_min} min` : ''));
+  const g = parseFloat(($('givenNow').value||'').replace(',','.'));
+  await api('/meal_events',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions:parseFloat($('portions').value)||1, given_now:isNaN(g)?null:g, recommendation:curRec})});
+  $('givenNow').value='';
+  toast('Jídlo zapsáno – dávku doplním z pumpy' + (curRec.late ? ` · druhá dávka za ${curRec.late_delay_min} min` : ''));
   backToMeals(); location.hash = '#now';
 }
 
