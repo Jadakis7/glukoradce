@@ -242,7 +242,7 @@ def api_recommend():
 
 @app.post("/api/meal_events")
 def api_add_event():
-    """Zapsat jídlo + skutečně podanou první dávku."""
+    """Zapsat jídlo; skutečnou dávku lze zadat, jinak se doplní z pumpy."""
     d = request.get_json(force=True)
     s = _settings()
     meal = db.meal(int(d["meal_id"]))
@@ -428,6 +428,47 @@ def api_tandem_probe():
 
 
 # ---------------------------------------------------------------- pozadí
+def _autolink_pump(now=None):
+    """Doplní k jídlům skutečné dávky z pumpy, aby je nebylo nutné zapisovat ručně.
+    První dávka = ruční bolusy z pumpy -45/+30 min od zapsání jídla, druhá dávka = ruční bolusy
+    kolem navrženého času (-60/+150 min). Automatické korekce Control-IQ se nepočítají.
+    Když druhá dávka do 150 min po termínu nepřišla, bere se jako nepodaná."""
+    now = int(now or time.time())
+    changed = 0
+    for e in db.meal_events(since=now - 12 * 3600, limit=50):
+        if e.get("evaluated"):
+            continue
+        t0 = e["ts"]
+
+        def _free(a, b):
+            return [x for x in db.boluses_between(a, b)
+                    if x.get("source") == "tandem" and x["kind"] != "auto" and not x.get("meal_event_id")]
+
+        if e.get("given_now") is None:
+            bs = _free(t0 - 45 * 60, t0 + 30 * 60)
+            if bs:
+                u = round(sum(x["units"] for x in bs), 2)
+                db.update_meal_event(e["id"], given_now=u)
+                for x in bs:
+                    db._x("UPDATE boluses SET meal_event_id=?, kind='meal' WHERE id=?", (e["id"], x["id"]))
+                changed += 1
+                log.info("Jídlo #%s: první dávka %.2f j. z pumpy", e["id"], u)
+        if (e.get("suggested_late") or 0) > 0 and e.get("given_late") is None:
+            due = t0 + (e.get("suggested_delay_min") or 120) * 60
+            bs = _free(max(t0 + 31 * 60, due - 60 * 60), due + 150 * 60)
+            if bs:
+                u = round(sum(x["units"] for x in bs), 2)
+                db.update_meal_event(e["id"], given_late=u, given_late_ts=min(x["ts"] for x in bs))
+                for x in bs:
+                    db._x("UPDATE boluses SET meal_event_id=?, kind='late' WHERE id=?", (e["id"], x["id"]))
+                changed += 1
+                log.info("Jídlo #%s: druhá dávka %.2f j. z pumpy", e["id"], u)
+            elif now > due + 150 * 60:
+                db.update_meal_event(e["id"], given_late=0)
+                changed += 1
+    return changed
+
+
 def _sync_once():
     s = _settings()
     n = 0
@@ -459,6 +500,10 @@ def _sync_once():
                        + ") – další pokus za 30 min. " + msg[:160])
             state["tandem_error"] = msg
             log.warning("Tandem sync selhal: %s", ex)
+    try:
+        _autolink_pump()
+    except Exception as ex:  # noqa: BLE001
+        log.exception("Párování dávek z pumpy selhalo: %s", ex)
     try:
         for eid, r in outcomes.evaluate_pending(db, s):
             log.info("Vyhodnoceno jídlo #%s: %s", eid, r.get("verdict"))
