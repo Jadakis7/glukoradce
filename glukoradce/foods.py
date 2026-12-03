@@ -359,12 +359,15 @@ def estimate_photo(image_b64, media_type="image/jpeg", hint="", api_key=None, mo
         + "Odpověz POUZE JSON objektem bez dalšího textu, s klíči: name (krátký český název jídla), "
         "carbs (sacharidy g, číslo), fat (tuky g, číslo), protein (bílkoviny g, číslo), "
         "portion_label (krátký popis porce, např. 'talíř cca 400 g'), confidence ('vysoká', 'střední' nebo 'nízká'), "
-        "note (1–2 české věty: co na fotce vidíš, z čeho odhad vychází a co je nejisté). "
+        "note (1–2 české věty: co na fotce vidíš, z čeho odhad vychází a co je nejisté), "
+        "items (seznam jednotlivých položek na talíři, každá {\"name\": český název, \"grams\": odhad hmotnosti v g, "
+        "\"carbs\", \"fat\", \"protein\": gramy živin v TÉTO hmotnosti}; součet položek = celkové hodnoty). "
+        "Hmotnost odhaduj realisticky a uveď v note, podle čeho (velikost talíře, příbor…). "
         "Když na fotce žádné jídlo není, vrať {\"error\": \"popis\"}."
     )
     content = [{"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
                {"type": "text", "text": prompt}]
-    body = json.dumps({"model": model, "max_tokens": 500, "messages": [{"role": "user", "content": content}]}).encode()
+    body = json.dumps({"model": model, "max_tokens": 900, "messages": [{"role": "user", "content": content}]}).encode()
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages", data=body, method="POST",
         headers={"content-type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"})
@@ -395,6 +398,21 @@ def estimate_photo(image_b64, media_type="image/jpeg", hint="", api_key=None, mo
     out["portion_label"] = str(j.get("portion_label") or "porce")[:60]
     conf = str(j.get("confidence") or "")[:20]
     out["note"] = (str(j.get("note") or "")[:400] + (f" (jistota: {conf})" if conf else "")).strip()
+    items = []
+    for it in (j.get("items") or [])[:12]:
+        try:
+            g = float(it.get("grams") or 0)
+            row = {"name": str(it.get("name") or "")[:60], "grams": round(g)}
+            for k in ("carbs", "fat", "protein"):
+                row[k] = round(float(it.get(k) or 0), 1)
+            if g > 0:
+                items.append(row)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    if items:
+        out["items"] = items
+        for k in ("carbs", "fat", "protein"):
+            out[k] = round(sum(i[k] for i in items), 1)
     out["source"] = "claude-photo"
     return out
 
