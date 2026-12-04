@@ -16,7 +16,8 @@ import time
 import unicodedata
 
 STOP = {"s", "se", "a", "na", "k", "ke", "z", "ze", "v", "ve", "o", "do", "po", "pod", "bez", "se", "domaci",
-        "velky", "velka", "velke", "maly", "mala", "male", "porce", "talir", "kus", "ks", "cca", "g", "ml"}
+        "velky", "velka", "velke", "maly", "mala", "male", "porce", "talir", "kus", "ks", "cca", "g", "ml",
+        "gram", "gramu", "gramy", "kousek", "trochu", "dva", "dve", "tri", "jeden", "jedna"}
 BLOCKS = [("05:00", "10:00", "ráno"), ("10:00", "15:00", "poledne"), ("15:00", "21:00", "večer"), ("21:00", "05:00", "noc")]
 
 
@@ -25,8 +26,18 @@ def norm(s):
     return re.sub(r"[^a-z0-9 ]+", " ", s).strip()
 
 
+_END = re.compile(r"(ami|ovou|ova|ove|ovy|eho|emu|ych|ymi|emi|ou|em|im|ym|a|y|u|e|i|o)$")
+
+
 def stems(name):
-    return {w[:5] for w in norm(name).split() if len(w) > 2 and w not in STOP and not w.isdigit()}
+    """Hrubé české kmeny slov (ryba/ryby/rybou -> ryb), bez čísel a výplňových slov."""
+    out = set()
+    for w in norm(name).split():
+        if len(w) <= 2 or w in STOP or w.isdigit():
+            continue
+        st = _END.sub("", w) if len(w) >= 4 else w
+        out.add(st[:5])
+    return out
 
 
 def comp_key(name):
@@ -116,7 +127,7 @@ def blended(db, meal):
         if not p.get("n_events"):
             continue
         s = similarity(meal, other)
-        if s >= 0.5:
+        if s >= 0.4:
             sims.append((s * min(p["n_events"], 5), p["now_mult"], p["late_mult"],
                          f"podobné: {other['name']} {p['n_events']}× (shoda {s * 100:.0f} %)"))
     if sims and sim_w_cap is not None:
