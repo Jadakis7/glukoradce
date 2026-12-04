@@ -315,7 +315,7 @@ def estimate_claude(name, api_key, model=None, timeout=30):
         "nebo 'talíř 400 g'), note (jedna česká věta: z čeho odhad vychází, případně nejistota).\n\n"
         f"Jídlo: {name.strip()}"
     )
-    body = json.dumps({"model": model, "max_tokens": 300,
+    body = json.dumps({"model": model, "max_tokens": 4000,
                        "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages", data=body, method="POST",
@@ -367,7 +367,7 @@ def estimate_photo(image_b64, media_type="image/jpeg", hint="", api_key=None, mo
     )
     content = [{"type": "image", "source": {"type": "base64", "media_type": media_type, "data": image_b64}},
                {"type": "text", "text": prompt}]
-    body = json.dumps({"model": model, "max_tokens": 900, "messages": [{"role": "user", "content": content}]}).encode()
+    body = json.dumps({"model": model, "max_tokens": 6000, "messages": [{"role": "user", "content": content}]}).encode()
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages", data=body, method="POST",
         headers={"content-type": "application/json", "x-api-key": api_key, "anthropic-version": "2023-06-01"})
@@ -493,7 +493,7 @@ def per100(name, api_key=None, model=None, timeout=30):
     prompt = ("Uveď průměrné nutriční hodnoty na 100 g pro potravinu (v podobě, jak se běžně jí v Česku, tj. "
               f"uvařená/upravená): „{name.strip()}“. Odpověz POUZE JSON: "
               "{\"name\": český název, \"carbs100\": číslo, \"fat100\": číslo, \"protein100\": číslo}.")
-    body = json.dumps({"model": model or DEFAULT_MODEL, "max_tokens": 150,
+    body = json.dumps({"model": model or DEFAULT_MODEL, "max_tokens": 2000,
                        "messages": [{"role": "user", "content": prompt}]}).encode()
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, method="POST",
                                  headers={"content-type": "application/json", "x-api-key": api_key,
