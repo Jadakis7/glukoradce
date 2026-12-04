@@ -26,6 +26,18 @@ def iob_at(boluses, ts, dia_h=5.0, peak_min=75):
     """boluses: iterable dictů {ts, units}. Vrací celkový IOB v čase ts."""
     total = 0.0
     for b in boluses:
+        dur = float(b.get("duration_min") or 0)
+        if dur > 0:
+            # rozložený (prodloužený) bolus: rovnoměrně po 10min dílech během doby rozložení
+            n = max(1, int(round(dur / 10)))
+            for k in range(n):
+                t_k = b["ts"] + (k + 0.5) * dur * 60 / n
+                if t_k > ts:
+                    break  # tahle část ještě nebyla podána
+                mins = (ts - t_k) / 60.0
+                if mins < dia_h * 60:
+                    total += b["units"] / n * iob_fraction(mins, dia_h, peak_min)
+            continue
         mins = (ts - b["ts"]) / 60.0
         if 0 <= mins < dia_h * 60:
             total += b["units"] * iob_fraction(mins, dia_h, peak_min)

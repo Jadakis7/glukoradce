@@ -68,7 +68,7 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
         g = db.latest_glucose()
         if g and now_ts - g["ts"] < 20 * 60:
             bg, trend = g["mmol"], g["trend"]
-    boluses = db.boluses_between(now_ts - settings["dia_h"] * 3600, now_ts)
+    boluses = db.boluses_between(now_ts - (settings["dia_h"] + 9) * 3600, now_ts)
     iob = iob_at(boluses, now_ts, settings["dia_h"], settings["peak_min"])
 
     steps, warnings = [], []
@@ -117,8 +117,13 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
                      (f" × naučené {late_mult:.2f}" if abs(late_mult - 1) > 0.02 else "") + f" = {fp_units:.1f} j.")
         if fp_units >= settings["late_min_units"]:
             late_units = fp_units
-            steps.append(f"Druhou dávku podejte za {delay} min (očekávaný vzestup z tuků/bílkovin trvá "
-                         f"~{fpu_duration_h(f)} h).")
+            if settings.get("bolus_mode", "extended") == "extended":
+                steps.append(f"Tuky/bílkoviny kryje prodloužená část rozloženého bolusu (vzestup z nich trvá "
+                             f"~{fpu_duration_h(f)} h, Control-IQ dovolí rozložit max. {settings.get('ext_max_h', 2):g} h, "
+                             f"zbytek dorovná pumpa).")
+            else:
+                steps.append(f"Druhou dávku podejte za {delay} min (očekávaný vzestup z tuků/bílkovin trvá "
+                             f"~{fpu_duration_h(f)} h).")
         else:
             steps.append("Odložená dávka je příliš malá, nenavrhuji ji.")
 
@@ -135,6 +140,36 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
     if bg is not None and bg < settings["hypo"]:
         now_units = 0.0
 
+    # rozložený bolus pro pumpu t:slim (DELIVER NOW % + doba rozložení)
+    mode = settings.get("bolus_mode", "extended")
+    extended = None
+    if mode == "extended" and late_units > 0 and now_units + late_units > 0:
+        total = _round_units(now_units + late_units)
+        now_pct = int(round(100 * now_units / total)) if total else 100
+        now_pct = max(0, min(100, now_pct))
+        dur_h = min(float(settings.get("ext_max_h", 2.0)), max(1.0, float(fpu_duration_h(f) or 2)))
+        extended = {"total": total, "now_pct": now_pct, "later_pct": 100 - now_pct,
+                    "now_units": now_units, "later_units": late_units, "duration_h": dur_h}
+        steps.append(f"Na pumpě: rozložený bolus {total:.1f} j. – hned {now_pct} % ({now_units:.1f} j.), "
+                     f"zbytek {100 - now_pct} % ({late_units:.1f} j.) rozložit na {dur_h:g} h.")
+
+    # předstih bolusu: NovoRapid (kanyla ve stehně) začíná působit až po ~20–30 min
+    pre = int(settings.get("prebolus_min", 20) or 0)
+    falling = (trend or "") in ("FortyFiveDown", "SingleDown", "DoubleDown")
+    if bg is not None and (bg < 5.5 or falling):
+        prebolus, pre_txt = 0, ("Bolus dejte až při jídle (glykémie je nízko nebo klesá) – "
+                                "s předstihem by hrozila hypoglykémie.")
+    elif bg is not None and bg > 10 and not falling:
+        prebolus = pre + 10
+        pre_txt = f"Bolus dejte {prebolus} min před jídlem (glykémie je vysoko, inzulín potřebuje náskok)."
+    elif pre > 0:
+        prebolus = pre
+        pre_txt = f"Bolus dejte {pre} min před jídlem – NovoRapid ve stehně začíná působit až po 20–30 min."
+    else:
+        prebolus, pre_txt = 0, ""
+    if pre_txt:
+        steps.append(pre_txt)
+
     return {
         "inputs": {"carbs": round(carbs, 1), "fat": round(fat, 1), "protein": round(protein, 1),
                    "fpu": round(f, 2), "bg": bg, "trend": trend, "iob": iob,
@@ -145,6 +180,10 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
                     "n_events": params.get("n_events", 0)},
         "now": now_units,
         "late": late_units,
+        "mode": "extended" if extended else "split",
+        "extended": extended,
+        "prebolus_min": prebolus,
+        "prebolus_text": pre_txt,
         "late_delay_min": delay,
         "late_at": now_ts + delay * 60 if late_units else None,
         "steps": steps,

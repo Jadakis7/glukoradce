@@ -139,7 +139,19 @@ def extract_boluses_v3(events):
             kind = "correction"
         else:
             kind = "manual"
-        out.append({"ts": ts, "units": round(units, 2), "kind": kind,
+        duration_min = None
+        if cls == "LidBolexCompleted":
+            # prodloužená část: událost má čas DOKONČENÍ -> začátek = okamžitá část téhož bolusu
+            start = None
+            for nm in ("LidBolusCompleted", "LidBolusActivated", "LidBolusRequestedMsg1"):
+                if m.get(nm) is not None:
+                    start = _ts_to_unix(getattr(m[nm], "eventTimestamp", None))
+                    if start:
+                        break
+            if start and 0 < ts - start <= 9 * 3600:
+                duration_min = int(round((ts - start) / 60))
+                ts = start
+        out.append({"ts": ts, "units": round(units, 2), "kind": kind, "duration_min": duration_min,
                     "ext_id": f"tandem:{bid}:{seq}" if seq is not None else f"tandem:{bid}:{ts}",
                     "carbs": carbs or None, "bg_mgdl": bg or None})
     out.sort(key=lambda r: r["ts"])
@@ -477,4 +489,5 @@ def store_bolus(db, b):
         if x.get("source") == "app" and not x.get("ext_id") and abs(x["units"] - b["units"]) <= 0.35:
             db.link_bolus(x["id"], b["ext_id"], "tandem")
             return 0
-    return 1 if db.add_bolus(b["ts"], b["units"], b["kind"], source="tandem", ext_id=b["ext_id"]) else 0
+    return 1 if db.add_bolus(b["ts"], b["units"], b["kind"], source="tandem", ext_id=b["ext_id"],
+                             duration_min=b.get("duration_min")) else 0

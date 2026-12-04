@@ -27,6 +27,9 @@ DEFAULT_SETTINGS = {
     "tandem": {"email": "", "password": "", "region": "EU", "enabled": True},
     "ai": {"api_key": "", "model": "claude-haiku-4-5"},   # odhad živin jídla přes Claude (volitelné)
     "poll_sec": 300,
+    "bolus_mode": "extended",  # extended = rozložený bolus na pumpě, split = druhá dávka později zvlášť
+    "ext_max_h": 2.0,          # Control-IQ omezuje prodloužený bolus na 2 h
+    "prebolus_min": 20,        # o kolik minut dát bolus před jídlem (NovoRapid nastupuje po 20–30 min)
     "demo": False,
 }
 
@@ -69,6 +72,10 @@ class DB:
                     id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, pump_iob REAL NOT NULL, app_iob REAL);
                 """
             )
+            try:
+                c.execute("ALTER TABLE boluses ADD COLUMN duration_min INTEGER")
+            except sqlite3.OperationalError:
+                pass  # sloupec už existuje
             c.commit()
 
     def _q(self, sql, args=(), one=False):
@@ -202,11 +209,11 @@ class DB:
                     tuple(v for _, v in sets) + (eid,))
 
     # ---------- bolusy ----------
-    def add_bolus(self, ts, units, kind, meal_event_id=None, source="manual", ext_id=None):
+    def add_bolus(self, ts, units, kind, meal_event_id=None, source="manual", ext_id=None, duration_min=None):
         with self._lock:
             cur = self._conn.execute(
-                "INSERT OR IGNORE INTO boluses(ts,units,kind,meal_event_id,source,ext_id) VALUES(?,?,?,?,?,?)",
-                (int(ts), float(units), kind, meal_event_id, source, ext_id))
+                "INSERT OR IGNORE INTO boluses(ts,units,kind,meal_event_id,source,ext_id,duration_min) VALUES(?,?,?,?,?,?,?)",
+                (int(ts), float(units), kind, meal_event_id, source, ext_id, duration_min))
             self._conn.commit()
             return cur.lastrowid if cur.rowcount else None
 
