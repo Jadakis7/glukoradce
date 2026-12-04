@@ -131,6 +131,13 @@ def evaluate_event(db, settings, event, now_ts=None):
         return _finish(db, event, outcome)
 
     params = db.meal_params(event["meal_id"])
+    # nové jídlo: vycházet z násobitelů, které návrh skutečně použil (podobná jídla / složky)
+    used = expl.get("learned") or {}
+    if not params.get("n_events"):
+        params["now_mult"] = float(used.get("now_mult") or params["now_mult"] or 1.0)
+        params["late_mult"] = float(used.get("late_mult") or params["late_mult"] or 1.0)
+    obs_now = obs_late = None
+    flags = {}
     step = settings["learn_step"]
     lo, hi = settings["mult_min"], settings["mult_max"]
     carb_units = base.get("carb_units") or 0
@@ -164,6 +171,7 @@ def evaluate_event(db, settings, event, now_ts=None):
         ideal_meal_part = max(0.0, ideal - correction)
         obs = ideal_meal_part / carb_units
         delta = _delta(obs, params["now_mult"], early_high and not low_from_now, low_from_now)
+        obs_now, flags["now"] = obs, (early_high and not low_from_now, low_from_now)
         new_now = round(_clamp(params["now_mult"] + delta, lo, hi), 3)
         notes.append(f"první dávka {eff_now:.1f} j. → odhad ideálu {ideal:.1f} j., násobitel "
                      f"{params['now_mult']:.2f} → {new_now:.2f}")
@@ -179,6 +187,7 @@ def evaluate_event(db, settings, event, now_ts=None):
             ideal = eff_late - 0.7 * (target - m["min_late"]) / isf
         obs = max(0.0, ideal) / fp_base
         delta = _delta(obs, params["late_mult"], late_high, hypo_late)
+        obs_late, flags["late"] = obs, (late_high, hypo_late)
         new_late = round(_clamp(params["late_mult"] + delta, lo, hi), 3)
         notes.append(f"druhá dávka {eff_late:.1f} j. → odhad ideálu {max(0, ideal):.1f} j., násobitel "
                      f"{params['late_mult']:.2f} → {new_late:.2f}")
@@ -190,6 +199,12 @@ def evaluate_event(db, settings, event, now_ts=None):
             new_delay = min(180, new_delay + 15)
             notes.append(f"hypo krátce po druhé dávce → druhou dávku později ({new_delay} min)")
 
+    outcome["obs_now"], outcome["obs_late"] = obs_now, obs_late
+    try:
+        from . import learning
+        notes += learning.update_components(db, db.meal(event["meal_id"]), obs_now, obs_late, flags, settings)
+    except Exception as ex:  # noqa: BLE001
+        notes.append(f"učení složek selhalo: {ex}")
     hist = params["history"]
     hist.append({"event_id": event["id"], "ts": t0, "given_now": given_now, "given_late": given_late,
                  "bg_start": m["bg_start"], "bg_2h": m["bg_2h"], "bg_5h": m["bg_5h"], "peak": m["peak"],

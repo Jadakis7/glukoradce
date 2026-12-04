@@ -60,8 +60,9 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
     fat = (meal.get("fat") or 0) * portions
     protein = (meal.get("protein") or 0) * portions
     params = db.meal_params(meal["id"])
-    now_mult = params.get("now_mult") or 1.0
-    late_mult = params.get("late_mult") or 1.0
+    from . import learning
+    bl = learning.blended(db, meal)   # totéž jídlo > podobná jídla > složky > výchozí
+    now_mult, late_mult = bl["now_mult"], bl["late_mult"]
     delay = params.get("late_delay_min") or settings["late_delay_min"]
 
     if bg is None:
@@ -77,7 +78,7 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
     carb_units = carbs / icr
     steps.append(f"Sacharidy {carbs:.0f} g ÷ ICR {icr:g} g/j = {carb_units:.1f} j.")
     if abs(now_mult - 1) > 0.02:
-        steps.append(f"Naučená úprava pro toto jídlo ×{now_mult:.2f} (z {params.get('n_events', 0)} jídel)"
+        steps.append(f"Naučená úprava ×{now_mult:.2f} ({'; '.join(bl['sources']) or 'historie'})"
                      f" → {carb_units * now_mult:.1f} j.")
     meal_units = carb_units * now_mult
 
@@ -177,7 +178,7 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
         "base": {"carb_units": round(carb_units, 2), "correction": round(correction, 2),
                  "fp_units_full": round(fp_full, 2), "fp_units": round(fp_units, 2)},
         "learned": {"now_mult": now_mult, "late_mult": late_mult, "late_delay_min": delay,
-                    "n_events": params.get("n_events", 0)},
+                    "n_events": params.get("n_events", 0), "sources": bl["sources"]},
         "now": now_units,
         "late": late_units,
         "mode": "extended" if extended else "split",

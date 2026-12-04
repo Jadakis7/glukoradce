@@ -417,6 +417,99 @@ def estimate_photo(image_b64, media_type="image/jpeg", hint="", api_key=None, mo
     return out
 
 
+# hodnoty na 100 g (sacharidy, tuky, bílkoviny) – pro zadávání jídla po složkách s gramáží
+FOODS100 = {
+    "rýže vařená": (28, 0.3, 2.7), "těstoviny vařené": (31, 1, 6), "brambory vařené": (17, 0.1, 2),
+    "bramborová kaše": (15, 4, 2), "hranolky": (35, 14, 3.5), "bramborový salát": (13, 8, 2),
+    "opékané brambory": (22, 5, 2.5), "houskový knedlík": (46, 1.5, 7), "bramborový knedlík": (33, 0.5, 4),
+    "chléb": (48, 1.5, 8), "rohlík": (56, 4, 9), "toustový chléb": (48, 4, 8), "bageta": (55, 2, 10),
+    "tortilla": (50, 7, 8), "kuskus vařený": (23, 0.2, 4), "bulgur vařený": (19, 0.2, 3),
+    "quinoa vařená": (21, 2, 4.4), "ovesné vločky": (60, 7, 13), "čočka vařená": (20, 0.4, 9),
+    "fazole vařené": (22, 0.5, 8), "cizrna vařená": (27, 2.6, 9), "kukuřice": (19, 1.2, 3.2),
+    "kuřecí prsa": (0, 3.6, 31), "kuřecí stehno": (0, 10, 26), "kuřecí řízek": (9, 13, 22),
+    "vepřový řízek": (9, 14, 24), "smažený řízek": (9, 14, 23), "vepřová pečeně": (0, 14, 27),
+    "hovězí maso": (0, 10, 30), "steak": (0, 12, 27), "mleté maso": (0, 15, 26),
+    "kuřecí roláda": (3, 10, 22), "sekaná": (7, 16, 16), "párek": (1, 25, 12), "šunka": (1, 3, 18),
+    "slanina": (0, 40, 14), "losos": (0, 13, 22), "rybí filé": (0, 1, 18), "smažené rybí filé": (12, 11, 15),
+    "tuňák": (0, 1, 26), "vejce": (0.7, 10, 13), "eidam": (0, 26, 27), "sýr": (0, 26, 26),
+    "smažený sýr": (12, 24, 20), "mozzarella": (1.5, 18, 18), "halloumi": (2, 25, 22), "parmazán": (0, 29, 36),
+    "tvaroh": (3.5, 4.5, 12), "cottage": (3, 4, 12), "jogurt bílý": (4.7, 3.5, 4), "řecký jogurt": (4, 10, 7),
+    "jogurt ovocný": (13, 3, 3.5), "mléko": (4.8, 1.5, 3.4), "smetana": (3, 30, 2.5), "máslo": (0.6, 82, 0.7),
+    "svíčková omáčka": (9, 9, 2), "rajská omáčka": (12, 4, 2), "koprová omáčka": (8, 8, 3),
+    "smetanová omáčka": (6, 12, 2), "guláš": (4, 8, 12), "kečup": (24, 0, 1.5), "majonéza": (2, 75, 1),
+    "tatarka": (6, 45, 1), "zelenina": (5, 0.2, 1.5), "zeleninový salát": (4, 3, 1.2), "rajče": (3.5, 0.2, 1),
+    "okurka": (3, 0.1, 0.7), "paprika": (5, 0.3, 1), "mrkev": (8, 0.2, 1), "brokolice": (4, 0.4, 3),
+    "kysané zelí": (4, 0.2, 1.2), "dušené zelí": (9, 3, 1.5), "jablko": (12, 0.2, 0.3), "banán": (21, 0.3, 1.1),
+    "pomeranč": (9, 0.2, 1), "hroznové víno": (16, 0.2, 0.6), "jahody": (6, 0.4, 0.7), "borůvky": (12, 0.3, 0.7),
+    "pizza": (28, 10, 11), "palačinka": (24, 7, 6), "čokoláda": (55, 31, 6), "zmrzlina": (23, 10, 3.5),
+    "dort": (45, 17, 5), "sušenky": (65, 22, 6), "müsli": (65, 8, 10), "cornflakes": (84, 1, 7),
+    "med": (80, 0, 0), "džem": (60, 0, 0), "cukr": (100, 0, 0), "nutella": (57, 31, 6), "ořechy": (15, 55, 20),
+    "popcorn": (60, 20, 9), "brambůrky": (50, 34, 6), "cola": (10.6, 0, 0), "džus": (10, 0, 0.5),
+    "pivo": (3, 0, 0.4), "kakao": (10, 2.5, 3.3),
+}
+_N100 = {_norm(k): k for k in FOODS100}
+
+
+def per100_local(name):
+    q = _norm(name)
+    if not q:
+        return None
+    hit = _N100.get(q)
+    if not hit:
+        cont = [k for k in _N100 if re.search(r"(?<![a-z])" + re.escape(k) + r"(?![a-z])", q)]
+        if cont:
+            hit = _N100[max(cont, key=len)]
+    if not hit:
+        qw = [w for w in q.split() if len(w) >= 3]
+        cand = [k for k in _N100 if qw and all(w in k.split() for w in qw)]
+        if cand:
+            hit = _N100[min(cand, key=len)]
+    if not hit:
+        words = [w for w in q.split() if len(w) >= 4]
+        for k in _N100:
+            kw = k.split()
+            if all(any(w[:4] == x[:4] for w in words) for x in kw if len(x) >= 4) and any(len(x) >= 4 for x in kw):
+                hit = _N100[k]
+                break
+    if not hit:
+        qs = [w[:4] for w in q.split() if len(w) >= 3]
+        cand = [k for k in _N100 if qs and all(any(x[:4] == w for x in k.split()) for w in qs)]
+        if cand:
+            hit = _N100[min(cand, key=len)]
+    if not hit:
+        close = difflib.get_close_matches(q, list(_N100), n=1, cutoff=0.75)
+        hit = _N100[close[0]] if close else None
+    if not hit:
+        return None
+    c, f, p = FOODS100[hit]
+    return {"name": hit, "carbs100": c, "fat100": f, "protein100": p, "source": "table"}
+
+
+def per100(name, api_key=None, model=None, timeout=30):
+    """Živiny na 100 g pro surovinu/přílohu. Tabulka, jinak Claude (když je klíč)."""
+    loc = per100_local(name)
+    if loc or not api_key:
+        return loc or {"error": "Nemám v tabulce – zadejte hodnoty ručně nebo vložte API klíč Anthropic."}
+    prompt = ("Uveď průměrné nutriční hodnoty na 100 g pro potravinu (v podobě, jak se běžně jí v Česku, tj. "
+              f"uvařená/upravená): „{name.strip()}“. Odpověz POUZE JSON: "
+              "{\"name\": český název, \"carbs100\": číslo, \"fat100\": číslo, \"protein100\": číslo}.")
+    body = json.dumps({"model": model or DEFAULT_MODEL, "max_tokens": 150,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, method="POST",
+                                 headers={"content-type": "application/json", "x-api-key": api_key,
+                                          "anthropic-version": "2023-06-01"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode())
+        text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        j = json.loads(re.search(r"\{.*\}", text, re.S).group(0))
+        return {"name": str(j.get("name") or name)[:60], "carbs100": float(j.get("carbs100") or 0),
+                "fat100": float(j.get("fat100") or 0), "protein100": float(j.get("protein100") or 0),
+                "source": "claude"}
+    except Exception as ex:  # noqa: BLE001
+        return {"error": f"Odhad selhal: {ex}"}
+
+
 def estimate(name, api_key=None, model=None):
     """Hlavní vstup: Claude když je klíč, jinak tabulka. Vždy vrací dict (může být s 'error')."""
     if not (name or "").strip():
