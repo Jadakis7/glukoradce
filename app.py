@@ -20,7 +20,7 @@ import secrets
 from flask import Flask, jsonify, redirect, request, send_from_directory, session
 
 sys.path.insert(0, str(Path(__file__).parent))
-from glukoradce import dexcom_client, foods, outcomes, recommender, tandem_import, tandem_sync  # noqa: E402
+from glukoradce import dexcom_client, foods, learning, outcomes, recommender, tandem_import, tandem_sync  # noqa: E402
 from glukoradce.db import DB  # noqa: E402
 from glukoradce.iob import iob_at  # noqa: E402
 
@@ -201,6 +201,7 @@ def api_meals():
         p = db.meal_params(m["id"])
         m["params"] = {"now_mult": p["now_mult"], "late_mult": p["late_mult"],
                        "late_delay_min": p["late_delay_min"], "n_events": p["n_events"]}
+        m["components"] = learning.meal_components(m)
         out.append(m)
     return jsonify(out)
 
@@ -210,7 +211,30 @@ def api_add_meal():
     d = request.get_json(force=True)
     mid = db.add_meal(d["name"].strip(), float(d.get("carbs") or 0), float(d.get("fat") or 0),
                       float(d.get("protein") or 0), d.get("portion_label") or "porce", d.get("note"))
+    if d.get("components"):
+        learning.set_components(db, mid, d["components"])
     return jsonify(db.meal(mid))
+
+
+@app.post("/api/food100")
+def api_food100():
+    """Živiny na 100 g pro jednu složku (tabulka, jinak Claude)."""
+    d = request.get_json(force=True) or {}
+    ai = _settings().get("ai") or {}
+    return jsonify(foods.per100(d.get("name", ""), ai.get("api_key") or None, ai.get("model") or None))
+
+
+@app.get("/api/tod")
+def api_tod():
+    """Návrhy úpravy ICR podle denní doby (z vyhodnocených jídel)."""
+    return jsonify(learning.tod_suggestions(db, _settings()))
+
+
+@app.post("/api/tod_apply")
+def api_tod_apply():
+    d = request.get_json(force=True) or {}
+    s = learning.apply_tod(db, _settings(), d["start"], float(d["icr"]))
+    return jsonify(_public_settings(s))
 
 
 @app.put("/api/meals/<int:mid>")
@@ -582,6 +606,7 @@ def main():
     data_dir = Path(args.db).parent
     data_dir.mkdir(parents=True, exist_ok=True)
     db = DB(args.db)
+    learning.ensure_schema(db)
     # tajný klíč pro podepisování přihlašovací cookie (přežije restart)
     key_file = data_dir / ".secret_key"
     if os.environ.get("SECRET_KEY"):
