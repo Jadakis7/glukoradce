@@ -57,13 +57,15 @@ def _public_settings(s):
 
 def _iob_now(s, ts=None):
     ts = ts or time.time()
-    return iob_at(db.boluses_between(ts - s["dia_h"] * 3600, ts), ts, s["dia_h"], s["peak_min"])
+    return iob_at(db.boluses_between(ts - (s["dia_h"] + 9) * 3600, ts), ts, s["dia_h"], s["peak_min"])
 
 
 def _pending_late(now):
     """Jídla, u kterých byla navržena druhá dávka a ještě není zapsaná."""
     out = []
     for e in db.meal_events(since=now - 8 * 3600, limit=20):
+        if (e.get("explanation") or {}).get("mode") == "extended":
+            continue  # rozložený bolus – žádná připomínka druhé dávky
         if (e.get("suggested_late") or 0) > 0 and e.get("given_late") is None:
             due = e["ts"] + (e.get("suggested_delay_min") or 120) * 60
             out.append({"event_id": e["id"], "meal": e["meal_name"], "units": e["suggested_late"],
@@ -254,7 +256,7 @@ def api_add_event():
                             bg_start=(rec.get("inputs") or {}).get("bg"), iob_start=(rec.get("inputs") or {}).get("iob"),
                             suggested_now=rec.get("now"), suggested_late=rec.get("late"),
                             suggested_delay_min=rec.get("late_delay_min"),
-                            explanation={k: rec.get(k) for k in ("inputs", "base", "learned", "steps", "warnings")},
+                            explanation={k: rec.get(k) for k in ("inputs", "base", "learned", "steps", "warnings", "mode", "extended")},
                             note=d.get("note"))
     if given_now is not None:
         db.update_meal_event(eid, given_now=given_now)
@@ -346,9 +348,11 @@ def api_put_settings():
                 merged[k] = d[key][k]
             d[key] = merged
     for k in ("icr", "isf", "target", "dia_h", "fpu_factor", "max_bolus", "max_correction", "hypo", "high",
-              "learn_step", "peak_min", "late_delay_min", "late_min_units", "poll_sec"):
+              "learn_step", "peak_min", "late_delay_min", "late_min_units", "poll_sec", "prebolus_min", "ext_max_h"):
         if k in d:
-            d[k] = float(d[k]) if k not in ("peak_min", "late_delay_min", "poll_sec") else int(d[k])
+            d[k] = float(d[k]) if k not in ("peak_min", "late_delay_min", "poll_sec", "prebolus_min") else int(d[k])
+    if "bolus_mode" in d and d["bolus_mode"] not in ("extended", "split"):
+        d.pop("bolus_mode")
     s = db.set_settings(d)
     state["last_error"] = None
     state["tandem_error"] = None
@@ -440,12 +444,13 @@ def _autolink_pump(now=None):
             continue
         t0 = e["ts"]
 
-        def _free(a, b):
+        def _free(a, b, late=None):
             return [x for x in db.boluses_between(a, b)
-                    if x.get("source") == "tandem" and x["kind"] != "auto" and not x.get("meal_event_id")]
+                    if x.get("source") == "tandem" and x["kind"] != "auto" and not x.get("meal_event_id")
+                    and (late is None or (x["kind"] == "late") == late)]
 
         if e.get("given_now") is None:
-            bs = _free(t0 - 45 * 60, t0 + 30 * 60)
+            bs = _free(t0 - 45 * 60, t0 + 30 * 60, late=False)
             if bs:
                 u = round(sum(x["units"] for x in bs), 2)
                 db.update_meal_event(e["id"], given_now=u)
@@ -455,7 +460,10 @@ def _autolink_pump(now=None):
                 log.info("Jídlo #%s: první dávka %.2f j. z pumpy", e["id"], u)
         if (e.get("suggested_late") or 0) > 0 and e.get("given_late") is None:
             due = t0 + (e.get("suggested_delay_min") or 120) * 60
-            bs = _free(max(t0 + 31 * 60, due - 60 * 60), due + 150 * 60)
+            # prodloužená část rozloženého bolusu (začíná s jídlem) + samostatná druhá dávka kolem termínu
+            bs = _free(t0 - 45 * 60, t0 + 6 * 3600, late=True)
+            ids = {x["id"] for x in bs}
+            bs += [x for x in _free(max(t0 + 31 * 60, due - 60 * 60), due + 150 * 60, late=False) if x["id"] not in ids]
             if bs:
                 u = round(sum(x["units"] for x in bs), 2)
                 db.update_meal_event(e["id"], given_late=u, given_late_ts=min(x["ts"] for x in bs))
