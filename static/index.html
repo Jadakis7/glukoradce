@@ -148,6 +148,7 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
             <button class="sec" onclick="changePortions(0.25)">+</button>
           </div>
         </div>
+        <div class="row" id="gramsRow" style="display:none;margin-top:8px"><span class="muted grow" id="gramsInfo"></span><input id="eatGrams" type="number" step="10" inputmode="decimal" style="width:90px" oninput="gramsChanged()"><span class="muted">g</span></div>
         <label>Aktuální glykémie (mmol/l) – nechte prázdné pro hodnotu z Dexcomu</label>
         <input id="bgManual" type="number" step="0.1" inputmode="decimal" placeholder="z Dexcomu" onchange="recommend()">
       </div>
@@ -229,6 +230,11 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
       <label>Region</label><select id="sTdRegion"><option value="EU">Evropa</option><option value="US">USA</option></select>
       <div class="row" style="margin-top:12px"><button class="sec small" onclick="tandemProbe()">Otestovat připojení</button><span class="muted" id="tdStatus"></span></div>
       <pre id="tdProbe" class="muted" style="white-space:pre-wrap;font-size:12px;display:none"></pre>
+    </div>
+    <div class="card">
+      <strong>Poměr inzulínu podle denní doby</strong>
+      <div class="muted">Z vyhodnocených jídel (min. 3 v daném bloku dne). Změnu potvrzujete vy – ideálně ji proberte s diabetologem.</div>
+      <div id="todList" class="list" style="margin-top:6px"></div>
     </div>
     <div class="card">
       <strong>Odhad živin jídla (Claude)</strong>
@@ -370,24 +376,45 @@ function renderMeals(){
   if(!el.innerHTML) el.innerHTML = '<div class="muted" style="padding:8px">Žádné jídlo. Přidejte první.</div>';
 }
 function showNewMeal(){ $('newMeal').style.display=''; $('nmEstInfo').textContent=''; renderPhotoItems(null); $('nmName').focus(); }
-let photoItems = null;
+let photoItems = [];   // složky jídla: {name, grams, c, f, p} (živiny na 1 g)
 function renderPhotoItems(items){
-  photoItems = items && items.length ? items.map(i=>({...i, g0:i.grams})) : null;
-  const el = $('nmItems'); if(!photoItems){ el.style.display='none'; el.innerHTML=''; return; }
-  el.style.display='';
-  el.innerHTML = '<div class="muted" style="margin-bottom:4px"><strong>Zkontrolujte gramáž</strong> – z fotky se špatně pozná velikost talíře. Úprava gramů přepočítá živiny.</div>' +
+  photoItems = (items||[]).filter(i=>i&&i.name).map(i=>{ const g=+i.grams||0; return {name:i.name, grams:g, c:g?(+i.carbs||0)/g:0, f:g?(+i.fat||0)/g:0, p:g?(+i.protein||0)/g:0}; });
+  drawItems(items && items.length ? 'Z fotky – <strong>zkontrolujte gramáž</strong>, velikost talíře se z fotky pozná špatně.' : '');
+  if(photoItems.length) recomputeItems(false);
+}
+function drawItems(note){
+  const el = $('nmItems'); el.style.display='';
+  el.innerHTML = `<div class="muted" style="margin-bottom:4px"><strong>Složky a gramáž</strong> (živiny se dopočítají)${note?' · '+note:''}</div>` +
     photoItems.map((it,ix)=>`<div class="row" style="margin-top:6px;align-items:center"><span class="grow">${it.name}<br><span class="muted" id="pi_m_${ix}"></span></span>
-      <input type="number" inputmode="decimal" step="5" value="${it.grams}" style="width:80px" oninput="photoItemChanged(${ix},this.value)"><span class="muted">g</span></div>`).join('');
+      <input type="number" inputmode="decimal" step="5" value="${Math.round(it.grams)}" style="width:80px" oninput="photoItemChanged(${ix},this.value)"><span class="muted">g</span>
+      <button class="sec small" type="button" onclick="removeItem(${ix})">✕</button></div>`).join('') +
+    `<div class="row" style="margin-top:8px"><input id="niName" class="grow" placeholder="složka, např. bramborová kaše"><input id="niGrams" type="number" inputmode="decimal" step="10" placeholder="g" style="width:80px">
+      <button class="sec small" type="button" onclick="addItem()">+ Přidat</button></div><div class="muted" id="niInfo"></div>`;
   photoItems.forEach((_,ix)=>photoItemChanged(ix,null));
 }
 function photoItemChanged(ix, val){
   const it = photoItems[ix]; if(val!==null){ const v=parseFloat(String(val).replace(',','.')); it.grams = isNaN(v)?0:v; }
-  const k = it.g0 ? it.grams/it.g0 : 0;
-  $('pi_m_'+ix).textContent = `${fmt1(it.carbs*k)} g S · ${fmt1(it.fat*k)} g T · ${fmt1(it.protein*k)} g B`;
-  let c=0,f=0,p=0,g=0; for(const i of photoItems){ const q=i.g0?i.grams/i.g0:0; c+=i.carbs*q; f+=i.fat*q; p+=i.protein*q; g+=i.grams; }
-  $('nmCarbs').value=Math.round(c*10)/10; $('nmFat').value=Math.round(f*10)/10; $('nmProt').value=Math.round(p*10)/10;
-  if(val!==null) $('nmLabel').value = `porce ${Math.round(g)} g (podle fotky, upraveno)`;
+  $('pi_m_'+ix).textContent = `${fmt1(it.c*it.grams)} g S · ${fmt1(it.f*it.grams)} g T · ${fmt1(it.p*it.grams)} g B`;
+  if(val!==null) recomputeItems(true);
 }
+function recomputeItems(edited){
+  if(!photoItems.length) return;
+  let c=0,f=0,p=0,g=0; for(const i of photoItems){ c+=i.c*i.grams; f+=i.f*i.grams; p+=i.p*i.grams; g+=i.grams; }
+  $('nmCarbs').value=Math.round(c*10)/10; $('nmFat').value=Math.round(f*10)/10; $('nmProt').value=Math.round(p*10)/10;
+  if(edited || !$('nmLabel').value) $('nmLabel').value = `porce ${Math.round(g)} g`;
+}
+function removeItem(ix){ photoItems.splice(ix,1); drawItems(''); recomputeItems(true); }
+async function addItem(){
+  const name=$('niName').value.trim(), g=parseFloat(($('niGrams').value||'').replace(',','.'));
+  if(!name || !(g>0)) return toast('Zadejte složku a gramy');
+  $('niInfo').textContent='Hledám hodnoty…';
+  const r = await api('/food100',{method:'POST',body:JSON.stringify({name})});
+  if(r.error){ $('niInfo').textContent=r.error; return; }
+  photoItems.push({name: name, grams:g, c:r.carbs100/100, f:r.fat100/100, p:r.protein100/100});
+  drawItems(''); recomputeItems(true);
+  $('niInfo').textContent = `${name}: ${r.carbs100} g S · ${r.fat100} g T · ${r.protein100} g B na 100 g (${r.source==='claude'?'odhad Claude':'tabulka: '+r.name})`;
+}
+function itemsForSave(){ return photoItems.map(i=>({name:i.name, grams:i.grams, carbs:+(i.c*i.grams).toFixed(1), fat:+(i.f*i.grams).toFixed(1), protein:+(i.p*i.grams).toFixed(1)})); }
 async function estimatePhoto(inp){
   const file = inp.files && inp.files[0]; inp.value=''; if(!file) return;
   $('nmEstInfo').textContent = 'Zmenšuji fotku…';
@@ -418,7 +445,7 @@ async function estimateMeal(){
   }catch(e){ $('nmEstInfo').textContent = 'Chyba: '+e.message; }
 }
 async function saveNewMeal(){
-  const b = {name:$('nmName').value, carbs:$('nmCarbs').value, fat:$('nmFat').value, protein:$('nmProt').value, portion_label:$('nmLabel').value||'porce'};
+  const b = {name:$('nmName').value, carbs:$('nmCarbs').value, fat:$('nmFat').value, protein:$('nmProt').value, portion_label:$('nmLabel').value||'porce', components:itemsForSave()};
   if(!b.name || !b.carbs) return toast('Zadejte název a sacharidy');
   const norm = s => (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
   const nb = norm(b.name);
@@ -429,9 +456,13 @@ async function saveNewMeal(){
   const m = await api('/meals',{method:'POST',body:JSON.stringify(b)}); $('newMeal').style.display='none';
   ['nmName','nmCarbs','nmFat','nmProt','nmLabel'].forEach(i=>$(i).value=''); await loadMeals(); pickMeal(m.id);
 }
-function pickMeal(id){ curMeal = meals.find(m=>m.id===id); $('mealPick').style.display='none'; $('mealRec').style.display=''; $('portions').value=1; $('bgManual').value=''; recommend(); }
+function mealGrams(m){ return ((m&&m.components)||[]).reduce((a,c)=>a+(+c.grams||0),0); }
+function pickMeal(id){ curMeal = meals.find(m=>m.id===id); $('mealPick').style.display='none'; $('mealRec').style.display=''; $('portions').value=1; $('bgManual').value='';
+  const g=mealGrams(curMeal); $('gramsRow').style.display=g?'':'none'; if(g){ $('eatGrams').value=Math.round(g); $('gramsInfo').textContent=`Sním gramů (1 porce = ${Math.round(g)} g):`; }
+  recommend(); }
+function gramsChanged(){ const g=mealGrams(curMeal), v=parseFloat(($('eatGrams').value||'').replace(',','.')); if(g && v>0){ $('portions').value=Math.round(v/g*100)/100; recommend(); } }
 function backToMeals(){ $('mealPick').style.display=''; $('mealRec').style.display='none'; }
-function changePortions(d){ const v=Math.max(0.25, (parseFloat($('portions').value)||1)+d); $('portions').value=v; recommend(); }
+function changePortions(d){ const v=Math.max(0.25, (parseFloat($('portions').value)||1)+d); $('portions').value=v; const g=mealGrams(curMeal); if(g) $('eatGrams').value=Math.round(g*v); recommend(); }
 async function recommend(){
   const portions = parseFloat($('portions').value)||1, bg = $('bgManual').value;
   curRec = await api('/recommend',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions, bg: bg===''?null:bg})});
@@ -452,7 +483,7 @@ async function recommend(){
   $('recSteps').innerHTML = curRec.steps.map(s=>`<li>${s}</li>`).join('');
   $('recWarn').innerHTML = curRec.warnings.map(w=>`<div class="warn danger">${w}</div>`).join('');
   const L = curRec.learned;
-  $('recLearned').textContent = L.n_events ? `Naučeno z ${L.n_events} jídel: první dávka ×${L.now_mult.toFixed(2)}, druhá ×${L.late_mult.toFixed(2)}, odstup ${L.late_delay_min} min.` : 'Toto jídlo ještě nemá historii – návrh je čistě z vašich parametrů.';
+  $('recLearned').textContent = (L.sources && L.sources.length) ? `Naučeno (první dávka ×${L.now_mult.toFixed(2)}, tuky/bílkoviny ×${L.late_mult.toFixed(2)}) z: ${L.sources.join(' · ')}.` : 'Zatím bez historie tohoto ani podobných jídel – návrh je čistě z vašich parametrů.';
   $('givenNow').value = curRec.now;
   const h = $('recHistory'); h.innerHTML='';
   for(const e of curRec.history){
@@ -492,7 +523,20 @@ async function loadHistory(){
 async function evalNow(id){ const r = await api(`/meal_events/${id}/evaluate`,{method:'POST'}); toast(r.pending ? r.note : 'Vyhodnoceno'); loadHistory(); }
 
 // ---------- NASTAVENÍ ----------
+async function loadTod(){
+  try{
+    const t = await api('/tod');
+    $('todList').innerHTML = t.map(b=>`<div class="item"><div class="t"><div class="n">${b.label} (${b.start}–${b.end})</div>
+      <div class="muted">ICR ${b.current_icr} g/j · ${b.n} vyhodnocených jídel${b.suggested_icr?` · data ukazují spíš <strong>${b.suggested_icr}</strong>`:''}</div></div>
+      ${b.suggested_icr?`<button class="small" onclick="applyTod('${b.start}',${b.suggested_icr})">Použít</button>`:''}</div>`).join('');
+  }catch(e){ $('todList').textContent=''; }
+}
+async function applyTod(start, icr){
+  if(!confirm(`Nastavit ICR ${icr} g/j pro blok od ${start}? Ostatní části dne zůstanou beze změny.`)) return;
+  await api('/tod_apply',{method:'POST',body:JSON.stringify({start, icr})}); toast('ICR upraveno'); loadSettings();
+}
 async function loadSettings(){
+  loadTod();
   const s = await api('/settings');
   $('sIcr').value=s.icr; $('sIsf').value=s.isf; $('sTarget').value=s.target; $('sDia').value=s.dia_h; $('sHypo').value=s.hypo; $('sHigh').value=s.high;
   $('sMode').value=s.bolus_mode||'extended'; $('sPre').value=(s.prebolus_min??20); $('sExtH').value=(s.ext_max_h??2);
