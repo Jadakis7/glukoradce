@@ -152,7 +152,14 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
         <input id="bgManual" type="number" step="0.1" inputmode="decimal" placeholder="z Dexcomu" onchange="recommend()">
       </div>
       <div id="recWarn"></div>
-      <div class="dose">
+      <div class="warn" id="recPre" style="display:none"></div>
+      <div class="card" id="recExt" style="display:none">
+        <div class="l">Rozložený bolus na pumpě</div>
+        <div class="u" id="recExtTotal">–</div>
+        <div id="recExtDetail" style="margin-top:6px"></div>
+        <div class="muted" style="margin-top:6px">Na pumpě: BOLUS → zadat jednotky → zapnout ROZLOŽENÝ (EXTENDED) → nastavit „Hned“ a dobu.</div>
+      </div>
+      <div class="dose" id="recSplit">
         <div class="card"><div class="l">Teď</div><div class="u" id="recNow">–</div><div class="l">jednotek</div></div>
         <div class="card"><div class="l" id="recLateLabel">Za 120 min</div><div class="u" id="recLate">–</div><div class="l">jednotek</div></div>
       </div>
@@ -199,6 +206,9 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
       <div class="grid2">
         <div><label>Krytí FPU na začátku (0–1)</label><input id="sFpu" type="number" step="0.05" inputmode="decimal"></div>
         <div><label>Odstup druhé dávky (min)</label><input id="sDelay" type="number" step="5" inputmode="numeric"></div>
+        <div><label>Způsob bolusu na tuky/bílkoviny</label><select id="sMode"><option value="extended">Rozložený bolus na pumpě</option><option value="split">Druhá dávka později zvlášť</option></select></div>
+        <div><label>Předstih bolusu před jídlem (min)</label><input id="sPre" type="number" step="5" inputmode="numeric"></div>
+        <div><label>Max. doba rozložení (h, Control-IQ = 2)</label><input id="sExtH" type="number" step="0.5" inputmode="decimal"></div>
         <div><label>Max. jedna dávka (j.)</label><input id="sMaxB" type="number" step="0.5" inputmode="decimal"></div>
         <div><label>Max. korekce (j.)</label><input id="sMaxC" type="number" step="0.5" inputmode="decimal"></div>
         <div><label>Max. krok učení (0,05–0,2)</label><input id="sStep" type="number" step="0.01" inputmode="decimal"></div>
@@ -431,6 +441,14 @@ async function recommend(){
   $('recNow').textContent = fmt1(curRec.now);
   $('recLate').textContent = curRec.late ? fmt1(curRec.late) : '–';
   $('recLateLabel').textContent = curRec.late ? `Za ${curRec.late_delay_min} min (${hhmm(curRec.late_at)})` : 'Druhá dávka';
+  const X = curRec.extended;
+  $('recExt').style.display = X ? '' : 'none'; $('recSplit').style.display = X ? 'none' : '';
+  if(X){
+    $('recExtTotal').textContent = fmt1(X.total) + ' j.';
+    $('recExtDetail').innerHTML = `Hned <strong>${X.now_pct} %</strong> (${fmt1(X.now_units)} j.) · rozložit <strong>${X.later_pct} %</strong> (${fmt1(X.later_units)} j.) na <strong>${X.duration_h} h</strong>`;
+  }
+  $('recPre').style.display = curRec.prebolus_text ? '' : 'none';
+  $('recPre').innerHTML = curRec.prebolus_text ? ('⏱ ' + curRec.prebolus_text) : '';
   $('recSteps').innerHTML = curRec.steps.map(s=>`<li>${s}</li>`).join('');
   $('recWarn').innerHTML = curRec.warnings.map(w=>`<div class="warn danger">${w}</div>`).join('');
   const L = curRec.learned;
@@ -447,7 +465,7 @@ async function logMeal(){
   const g = parseFloat(($('givenNow').value||'').replace(',','.'));
   await api('/meal_events',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions:parseFloat($('portions').value)||1, given_now:isNaN(g)?null:g, recommendation:curRec})});
   $('givenNow').value='';
-  toast('Jídlo zapsáno – dávku doplním z pumpy' + (curRec.late ? ` · druhá dávka za ${curRec.late_delay_min} min` : ''));
+  toast('Jídlo zapsáno – dávku doplním z pumpy' + (curRec.late && !curRec.extended ? ` · druhá dávka za ${curRec.late_delay_min} min` : ''));
   backToMeals(); location.hash = '#now';
 }
 
@@ -477,6 +495,7 @@ async function evalNow(id){ const r = await api(`/meal_events/${id}/evaluate`,{m
 async function loadSettings(){
   const s = await api('/settings');
   $('sIcr').value=s.icr; $('sIsf').value=s.isf; $('sTarget').value=s.target; $('sDia').value=s.dia_h; $('sHypo').value=s.hypo; $('sHigh').value=s.high;
+  $('sMode').value=s.bolus_mode||'extended'; $('sPre').value=(s.prebolus_min??20); $('sExtH').value=(s.ext_max_h??2);
   $('sFpu').value=s.fpu_factor; $('sDelay').value=s.late_delay_min; $('sMaxB').value=s.max_bolus; $('sMaxC').value=s.max_correction; $('sStep').value=s.learn_step;
   $('sDxUser').value=s.dexcom.username||''; $('sDxPassState').textContent = s.dexcom.password ? 'Heslo: uloženo ✓' : 'Heslo: není nastaveno'; $('sDxRegion').value=s.dexcom.region||'ous';
   $('sAiKeyState').textContent = (s.ai&&s.ai.api_key) ? 'API klíč: uložen ✓' : 'API klíč: není nastaven (používá se tabulka)'; $('sAiModel').value=(s.ai&&s.ai.model)||'claude-haiku-4-5';
@@ -512,7 +531,7 @@ async function tandemProbe(){
 }
 async function saveSettings(){
   const b = {icr:$('sIcr').value, isf:$('sIsf').value, target:$('sTarget').value, dia_h:$('sDia').value, hypo:$('sHypo').value, high:$('sHigh').value,
-    fpu_factor:$('sFpu').value, late_delay_min:$('sDelay').value, max_bolus:$('sMaxB').value, max_correction:$('sMaxC').value, learn_step:$('sStep').value,
+    fpu_factor:$('sFpu').value, late_delay_min:$('sDelay').value, bolus_mode:$('sMode').value, prebolus_min:$('sPre').value, ext_max_h:$('sExtH').value, max_bolus:$('sMaxB').value, max_correction:$('sMaxC').value, learn_step:$('sStep').value,
     dexcom:{username:$('sDxUser').value, region:$('sDxRegion').value},
     tandem:{email:$('sTdUser').value, region:$('sTdRegion').value},
     ai:{model:$('sAiModel').value.trim()||'claude-haiku-4-5'}};
