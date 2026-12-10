@@ -96,16 +96,33 @@ def recommend(db, settings, meal, portions, now_ts, bg=None, trend=None):
             correction = min(correction, settings["max_correction"])
             steps.append(f"Korekce: ({bg:.1f}{'%+.1f trend' % shift if shift else ''} − cíl {target:g}) ÷ ISF {isf:g}"
                          f" = {raw:.1f} j., minus aktivní inzulín {iob:.1f} j. → {correction:.1f} j.")
+            surplus = max(0.0, iob - raw)      # aktivní inzulín, který korekce nespotřebovala
         else:
             reduce = min(-raw, meal_units * 0.5)
             meal_units -= reduce
             steps.append(f"Glykémie pod cílem: snižuji dávku k jídlu o {reduce:.1f} j.")
+            surplus = iob                      # pod cílem odečítá pumpa celý aktivní inzulín
+        # přebytek aktivního inzulínu ubere i z dávky k jídlu (pod cílem celý, jinak podle trendu)
+        if surplus > 0.2 and meal_units > 0:
+            if raw < 0:
+                factor, why = 1.0, "glykémie je pod cílem, odečítám celý (jako pumpa)"
+            else:
+                factor = {"DoubleDown": 1.0, "SingleDown": 1.0, "FortyFiveDown": 0.85, "Flat": 0.6,
+                          "FortyFiveUp": 0.4, "SingleUp": 0.25, "DoubleUp": 0.15}.get(trend or "Flat", 0.6)
+                why = f"podle trendu odečítám {factor * 100:.0f} %"
+            cut = min(surplus * factor, meal_units)
+            meal_units -= cut
+            steps.append(f"Aktivní inzulín {iob:.1f} j.: {surplus:.1f} j. nespotřebuje korekce – {why} "
+                         f"→ dávka k jídlu −{cut:.1f} j.")
     else:
         warnings.append("Nemám aktuální glykémii z Dexcomu – korekce se nepočítá.")
         if iob > 0.2:
             steps.append(f"Aktivní inzulín {iob:.1f} j. (nezapočten, chybí glykémie).")
 
     now_units = meal_units + correction
+    if iob >= 2.0:
+        warnings.append(f"Aktivní inzulín je {iob:.1f} j. – návrh zkontrolujte proti pumpě (IOB na pumpě je rozhodující, "
+                        f"data z pumpy mohou mít zpoždění).")
 
     # 3) tuky a bílkoviny → odložená dávka
     f = fpu(fat, protein)
