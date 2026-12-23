@@ -482,7 +482,7 @@ def sync_once(db, settings, cache={}):
 def store_bolus(db, b):
     """Uloží bolus z pumpy; pokud uživatel stejný bolus už zapsal ručně v aplikaci
     (±20 min, ±0,35 j.), jen ho spáruje, aby se nepočítal dvakrát. Vrací 1, když je nový."""
-    existing = db.boluses_between(b["ts"] - 20 * 60, b["ts"] + 20 * 60)
+    existing = db.boluses_between(b["ts"] - 45 * 60, b["ts"] + 45 * 60)
     if any(x.get("ext_id") == b["ext_id"] for x in existing):
         return 0
     for x in existing:
