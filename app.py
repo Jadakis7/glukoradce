@@ -356,6 +356,31 @@ def api_add_bolus():
     return jsonify({"id": bid, "ts": ts})
 
 
+@app.get("/api/meal_events/<int:eid>/boluses")
+def api_event_boluses(eid):
+    """Bolusy kolem jídla (-2 h / +8 h) – pro kontrolu, co pumpa skutečně podala."""
+    e = db.meal_event(eid)
+    if not e:
+        return jsonify({"error": "nenalezeno"}), 404
+    return jsonify(db.boluses_between(e["ts"] - 2 * 3600, e["ts"] + 8 * 3600))
+
+
+@app.delete("/api/meal_events/<int:eid>")
+def api_delete_event(eid):
+    """Smaže záznam jídla i ručně zapsané dávky k němu; bolusy z pumpy zůstanou (jen se odpojí)."""
+    e = db.meal_event(eid)
+    if not e:
+        return jsonify({"error": "nenalezeno"}), 404
+    for b in db.boluses_between(e["ts"] - 2 * 3600, e["ts"] + 9 * 3600):
+        if b.get("meal_event_id") == eid:
+            if b.get("source") == "tandem":
+                db._x("UPDATE boluses SET meal_event_id=NULL WHERE id=?", (b["id"],))
+            else:
+                db.delete_bolus(b["id"])
+    db._x("DELETE FROM meal_events WHERE id=?", (eid,))
+    return jsonify({"ok": True, "deleted": eid})
+
+
 @app.delete("/api/boluses/<int:bid>")
 def api_del_bolus(bid):
     db.delete_bolus(bid)
