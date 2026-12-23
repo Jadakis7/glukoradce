@@ -260,6 +260,12 @@ def api_recommend():
     portions = float(d.get("portions") or 1)
     bg = d.get("bg")
     bg = float(bg) if bg not in (None, "") else None
+    ov = d.get("override") or None
+    if ov:   # živiny z aktuální fotky/odhadu, učení zůstává u jídla z historie
+        meal = dict(meal)
+        for k in ("carbs", "fat", "protein"):
+            if ov.get(k) not in (None, ""):
+                meal[k] = float(ov[k])
     rec = recommender.recommend(db, s, meal, portions, time.time(), bg=bg, trend=d.get("trend"))
     rec["meal"] = meal
     rec["history"] = _meal_history(meal["id"])
@@ -422,6 +428,40 @@ def api_estimate_photo():
     ai = _settings().get("ai") or {}
     return jsonify(foods.estimate_photo(b64, media_type, d.get("hint", ""), ai.get("api_key") or None,
                                         ai.get("model") or None))
+
+
+@app.post("/api/quick_meal")
+def api_quick_meal():
+    """Jídlo z fotky/popisu: samo najde stejné nebo podobné jídlo v historii, jinak ho uloží jako nové."""
+    d = request.get_json(force=True) or {}
+    name = (d.get("name") or "").strip()[:80] or "Jídlo"
+    carbs, fat, protein = (float(d.get(k) or 0) for k in ("carbs", "fat", "protein"))
+    comps = learning.meal_components({"components": d.get("components") or []})
+    probe = {"name": name, "components": comps}
+    cands, best = [], None
+    if not d.get("force_new"):
+        for m in db.meals():
+            sim = learning.similarity(probe, m)
+            if sim > 0.2:
+                cands.append({"id": m["id"], "name": m["name"], "sim": round(sim, 2),
+                              "n_events": db.meal_params(m["id"]).get("n_events", 0)})
+        cands.sort(key=lambda c: (-c["sim"], -c["n_events"]))
+        best = next((c for c in cands if c["sim"] >= 0.6), None)
+    if best:
+        meal = db.meal(best["id"])
+        if comps and not learning.meal_components(meal):
+            learning.set_components(db, meal["id"], comps)
+    else:
+        mid = db.add_meal(name, carbs, fat, protein, d.get("portion_label") or "porce", None)
+        if comps:
+            learning.set_components(db, mid, comps)
+        meal = db.meal(mid)
+    p = db.meal_params(meal["id"])
+    meal["params"] = {"now_mult": p["now_mult"], "late_mult": p["late_mult"],
+                      "late_delay_min": p["late_delay_min"], "n_events": p["n_events"]}
+    meal["components"] = learning.meal_components(meal)
+    return jsonify({"meal": meal, "matched": bool(best), "sim": best["sim"] if best else None,
+                    "candidates": cands[:3], "override": {"carbs": carbs, "fat": fat, "protein": protein}})
 
 
 @app.post("/api/estimate")
