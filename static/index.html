@@ -87,6 +87,10 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
     <div id="demoBanner" class="warn" style="display:none">Demo režim – simulovaná data. Přihlášení k Dexcomu nastavíte v Nastavení.</div>
     <div id="errBanner" class="warn danger" style="display:none"></div>
     <div class="card">
+      <button style="width:100%;font-size:19px;padding:18px" onclick="quickStart(true)">📷 Vyfotit jídlo</button>
+      <button class="sec" style="width:100%;margin-top:8px" onclick="quickStart(false)">✏️ Popsat jídlo</button>
+    </div>
+    <div class="card">
       <div class="row">
         <div><span id="bgNow" class="big">–</span><span id="bgArrow" class="arrow"></span></div>
         <div class="grow"></div>
@@ -122,7 +126,7 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
     <div id="mealPick">
       <input id="mealSearch" placeholder="Hledat jídlo…" oninput="renderMeals()">
       <div class="card list" id="mealList" style="margin-top:10px"></div>
-      <button class="sec" onclick="showNewMeal()">+ Nové jídlo</button>
+      <button class="sec" onclick="showNewMeal()">📷 / ✏️ Nové jídlo</button>
       <div class="card" id="newMeal" style="display:none;margin-top:10px">
         <label>Název</label><input id="nmName" placeholder="např. Pizza salámová" onkeydown="if(event.key==='Enter'){event.preventDefault();estimateMeal();}">
         <div class="row" style="margin-top:8px"><button class="sec small" type="button" onclick="estimateMeal()">✨ Odhadnout hodnoty</button><button class="sec small" type="button" onclick="document.getElementById('nmPhoto').click()">📷 Z fotky</button><input id="nmPhoto" type="file" accept="image/*" style="display:none" onchange="estimatePhoto(this)"><span class="muted grow" id="nmEstInfo"></span></div>
@@ -133,12 +137,13 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
           <div><label>Bílkoviny (g)</label><input id="nmProt" type="number" inputmode="decimal"></div>
         </div>
         <label>Na jednu porci = </label><input id="nmLabel" placeholder="porce / pizza / talíř">
-        <div class="row" style="margin-top:12px"><button onclick="saveNewMeal()">Uložit jídlo</button><button class="sec" onclick="document.getElementById('newMeal').style.display='none'">Zrušit</button></div>
+        <div class="row" style="margin-top:12px"><button onclick="saveNewMeal()">Pokračovat na dávku →</button><button class="sec" onclick="document.getElementById('newMeal').style.display='none'">Zrušit</button></div>
       </div>
     </div>
 
     <div id="mealRec" style="display:none">
       <button class="sec small" onclick="backToMeals()">‹ Jiné jídlo</button>
+      <div class="warn ok" id="recMatch" style="display:none;margin-top:10px"></div>
       <div class="card" style="margin-top:10px">
         <div class="row">
           <div class="grow"><strong id="recName"></strong><div class="muted" id="recMacros"></div></div>
@@ -369,7 +374,7 @@ function renderMeals(){
   const q = ($('mealSearch').value||'').toLowerCase();
   const el = $('mealList'); el.innerHTML='';
   for(const m of meals.filter(m=>m.name.toLowerCase().includes(q))){
-    el.insertAdjacentHTML('beforeend', `<div class="item" onclick="pickMeal(${m.id})"><div class="t"><div class="n">${m.name}</div>
+    el.insertAdjacentHTML('beforeend', `<div class="item" onclick="curOverride=null;curMatch=null;pickMeal(${m.id})"><div class="t"><div class="n">${m.name}</div>
       <div class="muted">${m.carbs} g S · ${m.fat} g T · ${m.protein} g B na 1 ${m.portion_label}</div></div>
       <span class="pill">${m.params.n_events ? m.params.n_events+'× naučeno' : 'nové'}</span></div>`);
   }
@@ -444,17 +449,32 @@ async function estimateMeal(){
     $('nmEstInfo').textContent = (r.source==='claude' ? 'Odhad Claude: ' : '') + (r.note||'') + ' Hodnoty můžete upravit.';
   }catch(e){ $('nmEstInfo').textContent = 'Chyba: '+e.message; }
 }
-async function saveNewMeal(){
-  const b = {name:$('nmName').value, carbs:$('nmCarbs').value, fat:$('nmFat').value, protein:$('nmProt').value, portion_label:$('nmLabel').value||'porce', components:itemsForSave()};
-  if(!b.name || !b.carbs) return toast('Zadejte název a sacharidy');
-  const norm = s => (s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
-  const nb = norm(b.name);
-  const same = meals.find(m=>norm(m.name)===nb) || meals.find(m=>{ const a=norm(m.name); return a.length>3 && nb.length>3 && (a.includes(nb)||nb.includes(a)); });
-  if(same && confirm(`Jídlo „${same.name}“ už máte uložené (${(same.params&&same.params.n_events)||0}× naučeno).\n\nOK = použít ho (naváže na to, co se už naučilo)\nZrušit = uložit jako nové jídlo`)){
-    $('newMeal').style.display='none'; pickMeal(same.id); return;
+let curOverride = null, curMatch = null;
+async function saveNewMeal(forceNew, req){
+  const b = req || {name:$('nmName').value.trim(), carbs:$('nmCarbs').value, fat:$('nmFat').value, protein:$('nmProt').value, portion_label:$('nmLabel').value||'porce', components:itemsForSave()};
+  if(!(parseFloat(b.carbs)>=0) || b.carbs==='') return toast('Chybí sacharidy – vyfoťte jídlo, nechte odhadnout nebo doplňte ručně');
+  if(!b.name) b.name = 'Jídlo ' + new Date().toLocaleDateString('cs-CZ');
+  b.force_new = !!forceNew;
+  const r = await api('/quick_meal',{method:'POST',body:JSON.stringify(b)});
+  $('newMeal').style.display='none'; ['nmName','nmCarbs','nmFat','nmProt','nmLabel'].forEach(i=>$(i).value=''); renderPhotoItems(null);
+  meals = await api('/meals'); renderMeals();
+  curMatch = {...r, req:b}; curOverride = r.matched ? r.override : null;
+  pickMeal(r.meal.id);
+}
+function asNewMeal(){ if(curMatch && curMatch.req) saveNewMeal(true, curMatch.req); }
+function quickStart(photo){
+  if(photo) $('nmPhoto').click();
+  location.hash = '#meal'; backToMeals(); showNewMeal();
+}
+function renderMatch(){
+  const el=$('recMatch'); if(!curMatch){ el.style.display='none'; return; }
+  el.style.display='';
+  if(curMatch.matched){
+    const n=(curMatch.meal.params&&curMatch.meal.params.n_events)||0;
+    el.innerHTML=`Poznáno z historie: <strong>${curMatch.meal.name}</strong> (shoda ${Math.round((curMatch.sim||0)*100)} %${n?`, ${n}× naučeno`:''}). Živiny beru z fotky/odhadu. <a href="#meal" onclick="event.preventDefault();asNewMeal()">Není to ono → uložit jako nové</a>`;
+  } else {
+    el.innerHTML='Nové jídlo – uložil jsem ho do historie, příště ho poznám.';
   }
-  const m = await api('/meals',{method:'POST',body:JSON.stringify(b)}); $('newMeal').style.display='none';
-  ['nmName','nmCarbs','nmFat','nmProt','nmLabel'].forEach(i=>$(i).value=''); await loadMeals(); pickMeal(m.id);
 }
 function mealGrams(m){ return ((m&&m.components)||[]).reduce((a,c)=>a+(+c.grams||0),0); }
 function pickMeal(id){ curMeal = meals.find(m=>m.id===id); $('mealPick').style.display='none'; $('mealRec').style.display=''; $('portions').value=1; $('bgManual').value='';
@@ -465,7 +485,8 @@ function backToMeals(){ $('mealPick').style.display=''; $('mealRec').style.displ
 function changePortions(d){ const v=Math.max(0.25, (parseFloat($('portions').value)||1)+d); $('portions').value=v; const g=mealGrams(curMeal); if(g) $('eatGrams').value=Math.round(g*v); recommend(); }
 async function recommend(){
   const portions = parseFloat($('portions').value)||1, bg = $('bgManual').value;
-  curRec = await api('/recommend',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions, bg: bg===''?null:bg})});
+  curRec = await api('/recommend',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions, bg: bg===''?null:bg, override: curOverride})});
+  renderMatch();
   const i = curRec.inputs;
   $('recName').textContent = curMeal.name;
   $('recMacros').textContent = `${i.carbs} g sacharidů · ${i.fat} g tuků · ${i.protein} g bílkovin (${i.fpu} FPU) · glykémie ${i.bg!=null?fmt1(i.bg):'?'} · IOB ${fmt1(i.iob)} j.`;
