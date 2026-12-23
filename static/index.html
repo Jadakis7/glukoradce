@@ -112,7 +112,7 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
     </div>
     <div class="card">
       <div class="row">
-        <div class="grow"><strong>Zapsat bolus mimo jídlo</strong><div class="muted">korekce, kterou jste dal ručně na pumpě</div></div>
+        <div class="grow"><strong>Inzulín perem mimo jídlo</strong><div class="muted">korekce perem – bolusy z pumpy se načtou samy</div></div>
         <input id="manualUnits" type="number" step="0.1" inputmode="decimal" placeholder="j." style="width:90px">
         <button class="small" onclick="addManualBolus()">Zapsat</button>
       </div>
@@ -178,10 +178,13 @@ details summary{cursor:pointer;color:var(--accent);font-size:14px}
         <div id="recHistory" class="list"></div>
       </div>
       <div class="card">
+        <div class="row" style="margin-bottom:10px"><span class="grow"><strong>Dávku dám</strong></span>
+          <div class="seg"><button id="dmPump" class="small" onclick="setDoseMode('pump')">pumpou</button><button id="dmPen" class="small sec" onclick="setDoseMode('pen')">perem</button></div></div>
+        <div id="penBox" style="display:none;margin-bottom:10px"><label>Kolik jednotek dáte perem teď</label>
+          <input id="penNow" type="number" step="0.5" inputmode="decimal"></div>
         <button onclick="logMeal()" style="width:100%">Jím teď – zapsat jídlo</button>
-        <div class="muted" style="margin-top:8px">Dávku dejte na pumpě. Skutečně podané jednotky (první i druhou dávku) si aplikace sama doplní z pumpy, jakmile se nahrají do Tandem Source.</div>
-        <details style="margin-top:8px"><summary class="muted">Pumpa nenahrává? Zadat dávku ručně</summary>
-        <div class="row" style="margin-top:6px"><input id="givenNow" type="number" step="0.1" inputmode="decimal" class="grow" placeholder="j."></div></details>
+        <div class="muted" id="doseHint" style="margin-top:8px"></div>
+        <input id="givenNow" type="hidden">
       </div>
     </div>
   </section>
@@ -319,19 +322,19 @@ function renderPending(list, now){
     const late = p.minutes_left <= 0;
     el.insertAdjacentHTML('beforeend', `<div class="warn ${late?'ok':''}"><strong>${p.meal}</strong>: druhá dávka <strong>${fmt1(p.units)} j.</strong>
       ${late ? 'je na řadě teď' : 'za ' + p.minutes_left + ' min'} (${hhmm(p.due_ts)}).
-      <div class="muted" style="margin-top:4px">Dejte ji na pumpě jako normální bolus – zapíše se sama z pumpy.</div>
-      <div class="row" style="margin-top:8px"><button class="sec small" onclick="skipLate(${p.event_id})">Nepodám</button>
-      <details><summary class="muted">zapsat ručně</summary><input type="number" step="0.1" inputmode="decimal" value="${p.units}" id="late_${p.event_id}" style="width:90px"> <button class="small" onclick="logLate(${p.event_id})">Zapsat</button></details></div></div>`);
+      <div class="muted" style="margin-top:4px">Pumpou: dejte normální bolus, zapíše se sám. Perem: zapište ho tady.</div>
+      <div class="row" style="margin-top:8px"><input type="number" step="0.5" inputmode="decimal" value="${p.units}" id="late_${p.event_id}" style="width:80px">
+      <button class="small" onclick="logLate(${p.event_id})">Dal jsem perem</button><button class="sec small" onclick="skipLate(${p.event_id})">Nepodám</button></div></div>`);
   }
 }
-async function logLate(eid){ const u = parseFloat($('late_'+eid).value||0); await api(`/meal_events/${eid}/dose`,{method:'POST',body:JSON.stringify({given_late:u})}); toast('Zapsáno'); refreshNow(); }
+async function logLate(eid){ const u = parseFloat(($('late_'+eid).value||'0').replace(',','.')); await api(`/meal_events/${eid}/dose`,{method:'POST',body:JSON.stringify({given_late:u, pen:true})}); toast(`Zapsáno ${fmt1(u)} j. perem`); refreshNow(); }
 async function skipLate(eid){ await api(`/meal_events/${eid}/dose`,{method:'POST',body:JSON.stringify({given_late:0})}); refreshNow(); }
 async function saveIobCheck(){
   const v=parseFloat(($('pumpIob').value||'').replace(',','.')); if(isNaN(v)) return toast('Zadejte hodnotu z pumpy');
   const r=await api('/iob_check',{method:'POST',body:JSON.stringify({pump_iob:v})});
   $('pumpIob').value=''; $('iobCheckInfo').textContent=`uloženo (pumpa ${fmt1(r.pump_iob)} / aplikace ${fmt1(r.app_iob)} j., celkem ${r.n} měření)`; toast('Uloženo – díky, poslouží ke kalibraci');
 }
-async function addManualBolus(){ const u=parseFloat($('manualUnits').value); if(!(u>0)) return; await api('/boluses',{method:'POST',body:JSON.stringify({units:u,kind:'correction'})}); $('manualUnits').value=''; toast('Bolus zapsán'); refreshNow(); }
+async function addManualBolus(){ const u=parseFloat(($('manualUnits').value||'').replace(',','.')); if(!(u>0)) return; await api('/boluses',{method:'POST',body:JSON.stringify({units:u,kind:'correction',source:'pen'})}); $('manualUnits').value=''; toast('Bolus zapsán'); refreshNow(); }
 
 // ---------- graf ----------
 async function loadChart(){ chartData = await api('/glucose?hours='+hours); drawChart(); }
@@ -477,7 +480,7 @@ function renderMatch(){
   }
 }
 function mealGrams(m){ return ((m&&m.components)||[]).reduce((a,c)=>a+(+c.grams||0),0); }
-function pickMeal(id){ curMeal = meals.find(m=>m.id===id); $('mealPick').style.display='none'; $('mealRec').style.display=''; $('portions').value=1; $('bgManual').value='';
+function pickMeal(id){ setDoseMode(doseMode, true); curMeal = meals.find(m=>m.id===id); $('mealPick').style.display='none'; $('mealRec').style.display=''; $('portions').value=1; $('bgManual').value='';
   const g=mealGrams(curMeal); $('gramsRow').style.display=g?'':'none'; if(g){ $('eatGrams').value=Math.round(g); $('gramsInfo').textContent=`Sním gramů (1 porce = ${Math.round(g)} g):`; }
   recommend(); }
 function gramsChanged(){ const g=mealGrams(curMeal), v=parseFloat(($('eatGrams').value||'').replace(',','.')); if(g && v>0){ $('portions').value=Math.round(v/g*100)/100; recommend(); } }
@@ -493,7 +496,7 @@ async function recommend(){
   $('recNow').textContent = fmt1(curRec.now);
   $('recLate').textContent = curRec.late ? fmt1(curRec.late) : '–';
   $('recLateLabel').textContent = curRec.late ? `Za ${curRec.late_delay_min} min (${hhmm(curRec.late_at)})` : 'Druhá dávka';
-  const X = curRec.extended;
+  const X = doseMode==='pump' ? curRec.extended : null;
   $('recExt').style.display = X ? '' : 'none'; $('recSplit').style.display = X ? 'none' : '';
   if(X){
     $('recExtTotal').textContent = fmt1(X.total) + ' j.';
@@ -505,7 +508,7 @@ async function recommend(){
   $('recWarn').innerHTML = curRec.warnings.map(w=>`<div class="warn danger">${w}</div>`).join('');
   const L = curRec.learned;
   $('recLearned').textContent = (L.sources && L.sources.length) ? `Naučeno (první dávka ×${L.now_mult.toFixed(2)}, tuky/bílkoviny ×${L.late_mult.toFixed(2)}) z: ${L.sources.join(' · ')}.` : 'Zatím bez historie tohoto ani podobných jídel – návrh je čistě z vašich parametrů.';
-  $('givenNow').value = curRec.now;
+  if(doseMode==='pen') $('penNow').value = curRec.now;
   const h = $('recHistory'); h.innerHTML='';
   for(const e of curRec.history){
     h.insertAdjacentHTML('beforeend', `<div class="item"><div class="t"><div class="n">${dmy(e.ts)} ${hhmm(e.ts)} · ${e.portions}× · ${fmt1(e.given_now)} j.${e.given_late?' + '+fmt1(e.given_late)+' j.':''}</div>
@@ -513,11 +516,23 @@ async function recommend(){
   }
   $('recHistoryCard').style.display = curRec.history.length ? '' : 'none';
 }
+let doseMode = (()=>{ try{ return localStorage.getItem('doseMode')||'pump'; }catch(e){ return 'pump'; } })();
+function setDoseMode(m, quiet){
+  doseMode = m; try{ localStorage.setItem('doseMode', m); }catch(e){}
+  $('dmPump').classList.toggle('sec', m!=='pump'); $('dmPen').classList.toggle('sec', m!=='pen');
+  $('penBox').style.display = m==='pen' ? '' : 'none';
+  $('doseHint').textContent = m==='pen'
+    ? 'Dávku perem zapíšete tady (pumpa o ní neví). Druhou dávku na tuky/bílkoviny vám připomenu – perem ji pak zapíšete v upozornění. Bolusy z pumpy se přičtou samy.'
+    : 'Dávku dejte na pumpě – skutečně podané jednotky si aplikace sama vezme z pumpy (jakmile je t:connect nahraje).';
+  if(curRec && !quiet) recommend();
+}
 async function logMeal(){
-  const g = parseFloat(($('givenNow').value||'').replace(',','.'));
-  await api('/meal_events',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions:parseFloat($('portions').value)||1, given_now:isNaN(g)?null:g, recommendation:curRec})});
-  $('givenNow').value='';
-  toast('Jídlo zapsáno – dávku doplním z pumpy' + (curRec.late && !curRec.extended ? ` · druhá dávka za ${curRec.late_delay_min} min` : ''));
+  const pen = doseMode==='pen' ? parseFloat(($('penNow').value||'').replace(',','.')) : NaN;
+  if(doseMode==='pen' && isNaN(pen)) return toast('Zadejte, kolik jednotek dáte perem');
+  const rec = doseMode==='pen' ? {...curRec, mode:'split', extended:null} : curRec;
+  await api('/meal_events',{method:'POST',body:JSON.stringify({meal_id:curMeal.id, portions:parseFloat($('portions').value)||1, pen_now: doseMode==='pen'?pen:null, recommendation:rec})});
+  toast(doseMode==='pen' ? `Zapsáno ${fmt1(pen)} j. perem` + (rec.late ? ` · druhá dávka za ${rec.late_delay_min} min` : '')
+                         : 'Jídlo zapsáno – dávku vezmu z pumpy');
   backToMeals(); location.hash = '#now';
 }
 
