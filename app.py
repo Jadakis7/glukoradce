@@ -288,10 +288,20 @@ def api_add_event():
                             suggested_delay_min=rec.get("late_delay_min"),
                             explanation={k: rec.get(k) for k in ("inputs", "base", "learned", "steps", "warnings", "mode", "extended")},
                             note=d.get("note"))
-    if given_now is not None:
+    pen = d.get("pen_now")
+    if pen not in (None, ""):          # dávka perem – pumpa o ní neví, zapisuje se ručně
+        u = float(pen)
+        if u > 0:
+            db.add_bolus(now, u, "meal", eid, source="pen")
+        db.update_meal_event(eid, given_now=u)
+    elif given_now is not None:
         db.update_meal_event(eid, given_now=given_now)
         if given_now > 0:
             db.add_bolus(now, given_now, "meal", eid, source="app")
+    try:
+        _autolink_pump()               # bolus z pumpy už mohl dorazit
+    except Exception as ex:  # noqa: BLE001
+        log.warning("párování dávek: %s", ex)
     return jsonify(db.meal_event(eid))
 
 
@@ -313,9 +323,11 @@ def api_event_dose(eid):
             db.add_bolus(e["ts"], u, "meal", eid, source="app")
     if "given_late" in d:
         u = float(d["given_late"])
-        db.update_meal_event(eid, given_late=u, given_late_ts=now)
         if u > 0:
-            db.add_bolus(now, u, "late", eid, source="app")
+            db.add_bolus(now, u, "late", eid, source="pen" if d.get("pen") else "app")
+            u = round(sum(b["units"] for b in db.boluses_between(e["ts"] - 3600, now + 60)
+                          if b.get("meal_event_id") == eid and b["kind"] == "late"), 2)
+        db.update_meal_event(eid, given_late=u, given_late_ts=now)
     return jsonify(db.meal_event(eid))
 
 
@@ -339,7 +351,8 @@ def api_evaluate(eid):
 def api_add_bolus():
     d = request.get_json(force=True)
     ts = int(d.get("ts") or time.time())
-    bid = db.add_bolus(ts, float(d["units"]), d.get("kind") or "manual", source="app")
+    src = d.get("source") if d.get("source") in ("pen", "app") else "app"
+    bid = db.add_bolus(ts, float(d["units"]), d.get("kind") or "manual", source=src)
     return jsonify({"id": bid, "ts": ts})
 
 
@@ -496,47 +509,57 @@ def api_tandem_probe():
 
 
 # ---------------------------------------------------------------- pozadí
-def _autolink_pump(now=None):
-    """Doplní k jídlům skutečné dávky z pumpy, aby je nebylo nutné zapisovat ručně.
-    První dávka = ruční bolusy z pumpy -45/+30 min od zapsání jídla, druhá dávka = ruční bolusy
-    kolem navrženého času (-60/+150 min). Automatické korekce Control-IQ se nepočítají.
-    Když druhá dávka do 150 min po termínu nepřišla, bere se jako nepodaná."""
+def _autolink_pump(now=None, include_evaluated=False, since_h=50):
+    """Doplní k jídlům skutečné dávky: bolusy z pumpy (Tandem) se přiřadí samy, dávky perem
+    zapisuje uživatel. První dávka = bolusy -45/+30 min od zapsání jídla, druhá dávka = prodloužená
+    část rozloženého bolusu nebo bolus kolem navrženého času (-60/+150 min). Automatické korekce
+    Control-IQ se nepočítají. Když pumpa potvrdí dávku zapsanou ručně v aplikaci, ruční záznam se
+    smaže, aby se inzulín nepočítal dvakrát. Skutečná dávka = součet všech přiřazených (pumpa + pero)."""
     now = int(now or time.time())
     changed = 0
-    for e in db.meal_events(since=now - 12 * 3600, limit=50):
-        if e.get("evaluated"):
+    for e in db.meal_events(since=now - since_h * 3600, limit=500):
+        if e.get("evaluated") and not include_evaluated:
             continue
-        t0 = e["ts"]
+        t0, eid = e["ts"], e["id"]
 
         def _free(a, b, late=None):
             return [x for x in db.boluses_between(a, b)
                     if x.get("source") == "tandem" and x["kind"] != "auto" and not x.get("meal_event_id")
                     and (late is None or (x["kind"] == "late") == late)]
 
-        if e.get("given_now") is None:
-            bs = _free(t0 - 45 * 60, t0 + 30 * 60, late=False)
-            if bs:
-                u = round(sum(x["units"] for x in bs), 2)
-                db.update_meal_event(e["id"], given_now=u)
-                for x in bs:
-                    db._x("UPDATE boluses SET meal_event_id=?, kind='meal' WHERE id=?", (e["id"], x["id"]))
-                changed += 1
-                log.info("Jídlo #%s: první dávka %.2f j. z pumpy", e["id"], u)
-        if (e.get("suggested_late") or 0) > 0 and e.get("given_late") is None:
+        def _linked(late):
+            return [x for x in db.boluses_between(t0 - 2 * 3600, t0 + 9 * 3600)
+                    if x.get("meal_event_id") == eid and (x["kind"] == "late") == late]
+
+        def _attach(bs, kind):
+            # ruční záznamy z aplikace (ne pero) nahradí skutečné bolusy z pumpy
+            for x in _linked(kind == "late"):
+                if x.get("source") == "app":
+                    db.delete_bolus(x["id"])
+            for x in bs:
+                db._x("UPDATE boluses SET meal_event_id=?, kind=? WHERE id=?", (eid, kind, x["id"]))
+
+        bs = _free(t0 - 45 * 60, t0 + 30 * 60, late=False)
+        if bs:
+            _attach(bs, "meal")
+            u = round(sum(x["units"] for x in _linked(False)), 2)
+            db.update_meal_event(eid, given_now=u)
+            changed += 1
+            log.info("Jídlo #%s: první dávka %.2f j. (pumpa%s)", eid, u,
+                     " + pero" if any(x.get("source") == "pen" for x in _linked(False)) else "")
+        if (e.get("suggested_late") or 0) > 0 or e.get("given_late"):
             due = t0 + (e.get("suggested_delay_min") or 120) * 60
-            # prodloužená část rozloženého bolusu (začíná s jídlem) + samostatná druhá dávka kolem termínu
             bs = _free(t0 - 45 * 60, t0 + 6 * 3600, late=True)
             ids = {x["id"] for x in bs}
             bs += [x for x in _free(max(t0 + 31 * 60, due - 60 * 60), due + 150 * 60, late=False) if x["id"] not in ids]
             if bs:
-                u = round(sum(x["units"] for x in bs), 2)
-                db.update_meal_event(e["id"], given_late=u, given_late_ts=min(x["ts"] for x in bs))
-                for x in bs:
-                    db._x("UPDATE boluses SET meal_event_id=?, kind='late' WHERE id=?", (e["id"], x["id"]))
+                _attach(bs, "late")
+                lk = _linked(True)
+                db.update_meal_event(eid, given_late=round(sum(x["units"] for x in lk), 2),
+                                     given_late_ts=min(x["ts"] for x in lk))
                 changed += 1
-                log.info("Jídlo #%s: druhá dávka %.2f j. z pumpy", e["id"], u)
-            elif now > due + 150 * 60:
-                db.update_meal_event(e["id"], given_late=0)
+            elif e.get("given_late") is None and now > due + 150 * 60:
+                db.update_meal_event(eid, given_late=0)
                 changed += 1
     return changed
 
@@ -577,8 +600,17 @@ def _sync_once():
     except Exception as ex:  # noqa: BLE001
         log.exception("Párování dávek z pumpy selhalo: %s", ex)
     try:
-        for eid, r in outcomes.evaluate_pending(db, s):
-            log.info("Vyhodnoceno jídlo #%s: %s", eid, r.get("verdict"))
+        # vyhodnotit až ve chvíli, kdy jsou z pumpy nahraná data za celé okno po jídle
+        # (pumpa nemusí být připojená); nejdéle se čeká 48 h
+        pump_ts = tandem_sync.last_pump_data_ts()
+        tandem_on = bool((s.get("tandem") or {}).get("email"))
+        now_ts = time.time()
+        for e in db.unevaluated_events(now_ts - outcomes.WINDOW_H * 3600 - 15 * 60):
+            if tandem_on and now_ts - e["ts"] < 48 * 3600 and (not pump_ts or pump_ts < e["ts"] + outcomes.WINDOW_H * 3600):
+                continue
+            r = outcomes.evaluate_event(db, s, e, now_ts)
+            if r:
+                log.info("Vyhodnoceno jídlo #%s: %s", e["id"], r.get("verdict"))
     except Exception as ex:  # noqa: BLE001
         log.exception("Vyhodnocení selhalo: %s", ex)
     return n
@@ -658,6 +690,15 @@ def main():
     if os.environ.get("GLUKORADCE_HTTPS", "").lower() in ("1", "true", "yes") or os.environ.get("RAILWAY_ENVIRONMENT"):
         app.config["SESSION_COOKIE_SECURE"] = True
     # jednorázová oprava: bolusy z Tandemu uložené se špatným časovým pásmem smazat a stáhnout znovu
+    # jednorázová oprava: ruční záznamy dávek, které pumpa mezitím potvrdila, se počítaly dvakrát
+    dose_marker = data_dir / ".dose_fix_v1"
+    if not dose_marker.exists():
+        try:
+            n_fix = _autolink_pump(include_evaluated=True, since_h=24 * 120)
+            log.info("Oprava zdvojených dávek: upraveno %s jídel.", n_fix)
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Oprava zdvojených dávek selhala: %s", ex)
+        dose_marker.write_text("ok")
     tz_marker = data_dir / ".tz_fix_v1"
     if not tz_marker.exists():
         n_del = db.delete_boluses_by_source("tandem")
